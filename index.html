@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Kudenkudo Video Master Pro — Lồng tiếng video tự động 4 bước</title>
+<meta name="description" content="Công cụ desktop tự động hoá lồng tiếng video: nhận diện giọng nói, dịch thuật AI, tạo giọng đọc, render 9:16. Miễn phí, chạy trên Windows.">
+
+<!--
+  ════════════════════════════════════════════════════════════════
+  GOOGLE ADSENSE — thay YOUR_PUBLISHER_ID bằng mã thật sau khi được
+  AdSense duyệt tài khoản. Đăng ký tại: https://www.google.com/adsense
+  ════════════════════════════════════════════════════════════════
+-->
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-YOUR_PUBLISHER_ID" crossorigin="anonymous"></script>
+
+<style>
+  :root {
+    --bg:        #0d1117;
+    --panel:     #12161d;
+    --card:      #181d26;
+    --line:      #242b35;
+    --tape:      #e3b341;
+    --tape-dim:  #5c4a1f;
+    --signal:    #58a6ff;
+    --ok:        #3fb950;
+    --text:      #e6edf3;
+    --text-dim:  #8b949e;
+    --text-faint:#586069;
+    --mono: 'JetBrains Mono', 'Fira Code', ui-monospace, 'SF Mono', Consolas, monospace;
+    --sans: 'Inter', -apple-system, 'Segoe UI', sans-serif;
+  }
+
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html { scroll-behavior:smooth; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a { color: inherit; text-decoration:none; }
+
+  /* ── Film-strip texture along edges ─────────────────────────── */
+  .sprocket-rail {
+    position: fixed;
+    top:0; bottom:0;
+    width: 22px;
+    background-image: repeating-linear-gradient(
+      to bottom,
+      transparent 0px, transparent 18px,
+      var(--line) 18px, var(--line) 26px
+    );
+    background-position: center;
+    background-size: 10px 26px;
+    background-repeat: repeat-y;
+    opacity: 0.5;
+    z-index: 0;
+    pointer-events: none;
+  }
+  .sprocket-rail.left { left:0; }
+  .sprocket-rail.right { right:0; }
+  @media (max-width: 860px) { .sprocket-rail { display:none; } }
+
+  /* ── Top bar — mirrors the app's own topbar ─────────────────── */
+  .topbar {
+    display:flex; align-items:center; justify-content:space-between;
+    padding: 18px 48px;
+    border-bottom: 1px solid var(--line);
+    position: sticky; top:0;
+    background: rgba(13,17,23,0.92);
+    backdrop-filter: blur(8px);
+    z-index: 10;
+  }
+  .brand { display:flex; align-items:center; gap:10px; }
+  .brand .bolt { color: var(--tape); font-size:20px; }
+  .brand .name {
+    font-family: var(--mono); font-weight:700; font-size:15px;
+    letter-spacing: 0.12em; color: var(--signal);
+  }
+  .brand .ver { font-family: var(--mono); font-size:11px; color: var(--text-faint); }
+  .topbar nav { display:flex; gap:28px; font-size:14px; color: var(--text-dim); }
+  .topbar nav a:hover { color: var(--text); }
+  @media (max-width: 720px){ .topbar nav { display:none; } }
+
+  section { padding: 0 48px; }
+  @media (max-width: 720px){ section { padding: 0 22px; } }
+
+  /* ── Hero — the "timeline" framing ──────────────────────────── */
+  .hero {
+    max-width: 1040px;
+    margin: 0 auto;
+    padding-top: 88px;
+    padding-bottom: 64px;
+    text-align: center;
+  }
+  .hero .eyebrow {
+    font-family: var(--mono); font-size:12px; letter-spacing:0.18em;
+    color: var(--tape); text-transform:uppercase; margin-bottom:22px;
+  }
+  .hero h1 {
+    font-size: clamp(2.2rem, 5vw, 3.6rem);
+    font-weight: 800; letter-spacing:-0.02em; line-height:1.08;
+    margin-bottom: 22px;
+  }
+  .hero h1 .accent { color: var(--signal); }
+  .hero p.lede {
+    max-width: 620px; margin: 0 auto 36px;
+    font-size: 1.08rem; color: var(--text-dim);
+  }
+
+  .cta-row { display:flex; gap:14px; justify-content:center; flex-wrap:wrap; margin-bottom:18px; }
+  .btn {
+    font-family: var(--mono); font-size: 14px; font-weight:600;
+    padding: 14px 28px; border-radius: 8px; border: 1px solid transparent;
+    display:inline-flex; align-items:center; gap:8px;
+    transition: transform .15s ease, background .15s ease;
+  }
+  .btn:hover { transform: translateY(-1px); }
+  .btn-primary { background: var(--signal); color:#06121f; }
+  .btn-primary:hover { background:#71b3ff; }
+  .btn-ghost { border-color: var(--line); color: var(--text); }
+  .btn-ghost:hover { border-color:#3a4452; background: var(--card); }
+
+  .hero .meta {
+    font-family: var(--mono); font-size:12px; color: var(--text-faint);
+  }
+
+  /* ── Ad slot — labeled honestly, styled to sit quietly ───────── */
+  .ad-slot {
+    max-width: 760px; margin: 28px auto;
+    border: 1px dashed var(--line);
+    border-radius: 10px;
+    padding: 4px;
+    background: var(--panel);
+  }
+  .ad-slot .ad-tag {
+    font-family: var(--mono); font-size:10px; letter-spacing:0.1em;
+    color: var(--text-faint); text-align:center; padding:6px 0 2px;
+    text-transform: uppercase;
+  }
+  .ad-slot .ad-body { min-height: 90px; }
+
+  /* ── The pipeline strip — signature element ─────────────────── */
+  .strip-wrap {
+    max-width: 1100px; margin: 0 auto 80px;
+    padding: 0 8px;
+  }
+  .strip {
+    display:grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 0;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--panel);
+  }
+  .frame {
+    padding: 30px 22px;
+    border-right: 1px solid var(--line);
+    position: relative;
+  }
+  .frame:last-child { border-right:none; }
+  .frame .tag {
+    font-family: var(--mono); font-size:11px; color: var(--tape);
+    letter-spacing:0.1em; margin-bottom:14px; display:flex; align-items:center; gap:8px;
+  }
+  .frame .tag .dot {
+    width:6px; height:6px; border-radius:50%; background: var(--tape);
+  }
+  .frame h3 { font-size:17px; margin-bottom:8px; font-weight:700; }
+  .frame p { font-size:13.5px; color: var(--text-dim); }
+  .frame .engines {
+    margin-top: 14px; display:flex; flex-wrap:wrap; gap:6px;
+  }
+  .frame .engines span {
+    font-family: var(--mono); font-size:10.5px; color: var(--text-faint);
+    border:1px solid var(--line); padding:3px 8px; border-radius:5px;
+  }
+  @media (max-width: 860px) {
+    .strip { grid-template-columns: 1fr; }
+    .frame { border-right:none; border-bottom:1px solid var(--line); }
+    .frame:last-child { border-bottom:none; }
+  }
+
+  /* ── Feature grid ─────────────────────────────────────────────── */
+  .section-head { max-width: 1100px; margin: 0 auto 36px; text-align:center; }
+  .section-head .eyebrow {
+    font-family: var(--mono); font-size:11px; letter-spacing:0.16em;
+    color: var(--text-faint); text-transform:uppercase; margin-bottom:10px;
+  }
+  .section-head h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); font-weight:800; }
+
+  .grid {
+    max-width: 1100px; margin: 0 auto 90px;
+    display:grid; grid-template-columns: repeat(3, 1fr); gap:18px;
+  }
+  @media (max-width: 860px){ .grid { grid-template-columns: 1fr; } }
+  .gcard {
+    background: var(--card); border:1px solid var(--line); border-radius:12px;
+    padding: 24px;
+  }
+  .gcard .num {
+    font-family: var(--mono); font-size:11px; color: var(--text-faint); margin-bottom:10px;
+  }
+  .gcard h4 { font-size:15.5px; margin-bottom:8px; font-weight:700; }
+  .gcard p { font-size:13.5px; color: var(--text-dim); }
+
+  /* ── Inline ad strip between content sections ───────────────── */
+  .ad-inline {
+    max-width: 1100px; margin: 0 auto 90px;
+  }
+
+  /* ── Download panel ──────────────────────────────────────────── */
+  .download {
+    max-width: 760px; margin: 0 auto 100px;
+    background: var(--panel); border:1px solid var(--line); border-radius:16px;
+    padding: 44px 40px; text-align:center;
+  }
+  .download .eyebrow {
+    font-family: var(--mono); font-size:11px; color: var(--ok);
+    letter-spacing:0.16em; text-transform:uppercase; margin-bottom:14px;
+  }
+  .download h2 { font-size: 1.7rem; font-weight:800; margin-bottom:12px; }
+  .download p { color: var(--text-dim); margin-bottom: 28px; font-size:14.5px; }
+  .download .specs {
+    display:flex; justify-content:center; gap:26px; margin-top:28px;
+    font-family: var(--mono); font-size:11.5px; color: var(--text-faint);
+    flex-wrap: wrap;
+  }
+
+  footer {
+    border-top: 1px solid var(--line);
+    padding: 32px 48px;
+    display:flex; justify-content:space-between; align-items:center;
+    font-size: 12.5px; color: var(--text-faint);
+    flex-wrap: wrap; gap:12px;
+  }
+  footer .flinks { display:flex; gap:22px; }
+  footer .flinks a:hover { color: var(--text-dim); }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .frame, .gcard { transition: border-color .2s ease; }
+    .frame:hover, .gcard:hover { border-color:#3a4452; }
+  }
+</style>
+</head>
+<body>
+
+<div class="sprocket-rail left"></div>
+<div class="sprocket-rail right"></div>
+
+<div class="topbar">
+  <div class="brand">
+    <span class="bolt">⚡</span>
+    <span class="name">KUDENKUDO VIDEO MASTER PRO</span>
+    <span class="ver">v5.2</span>
+  </div>
+  <nav>
+    <a href="#pipeline">Quy trình</a>
+    <a href="#features">Tính năng</a>
+    <a href="#download">Tải về</a>
+  </nav>
+</div>
+
+<section class="hero">
+  <div class="eyebrow">Desktop tool · Windows · Miễn phí</div>
+  <h1>Lồng tiếng một video,<br>không phải <span class="accent">lồng tiếng cả buổi.</span></h1>
+  <p class="lede">
+    Đưa video gốc vào, nhận về bản 9:16 đã thuyết minh tiếng Việt — phụ đề, giọng đọc AI và
+    khung hình dựng sẵn. Bốn bước, một lần bấm, không cần biết dựng phim.
+  </p>
+  <div class="cta-row">
+    <a href="#download" class="btn btn-primary">⬇ Tải bản mới nhất</a>
+    <a href="#pipeline" class="btn btn-ghost">Xem quy trình hoạt động</a>
+  </div>
+  <div class="meta">Windows 10/11 · 64-bit · ~450 MB</div>
+</section>
+
+<!-- AD SLOT 1 — below hero, high-visibility but not blocking the CTA -->
+<div class="ad-slot">
+  <div class="ad-tag">Quảng cáo</div>
+  <div class="ad-body">
+    <ins class="adsbygoogle"
+         style="display:block"
+         data-ad-client="ca-pub-YOUR_PUBLISHER_ID"
+         data-ad-slot="YOUR_AD_SLOT_ID_1"
+         data-ad-format="auto"
+         data-full-width-responsive="true"></ins>
+    <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+  </div>
+</div>
+
+<section id="pipeline" class="strip-wrap" style="margin-top:70px;">
+  <div class="section-head">
+    <div class="eyebrow">Bốn khung hình</div>
+    <h2>Mỗi bước là một file riêng, chạy được độc lập</h2>
+  </div>
+  <div class="strip">
+    <div class="frame">
+      <div class="tag"><span class="dot"></span>BƯỚC 1 · STT</div>
+      <h3>Nghe và viết lại</h3>
+      <p>Whisper AI nhận diện giọng nói trong video gốc, xuất ra phụ đề có mốc thời gian chính xác.</p>
+      <div class="engines"><span>tiny</span><span>base</span><span>small</span><span>medium</span></div>
+    </div>
+    <div class="frame">
+      <div class="tag"><span class="dot"></span>BƯỚC 2 · DỊCH</div>
+      <h3>Sáu cách để dịch</h3>
+      <p>Chọn engine theo nhu cầu: nhanh, rẻ, chất lượng cao, hoặc chạy hẳn offline không cần mạng.</p>
+      <div class="engines"><span>Gemini</span><span>Microsoft</span><span>DeepSeek</span><span>M2M100</span><span>Zipu</span></div>
+    </div>
+    <div class="frame">
+      <div class="tag"><span class="dot"></span>BƯỚC 3 · GIỌNG ĐỌC</div>
+      <h3>Bảy giọng AI để chọn</h3>
+      <p>Từ giọng miễn phí mượt tai đến giọng nhân bản chất lượng phòng thu — khớp theo từng câu phụ đề.</p>
+      <div class="engines"><span>Edge-TTS</span><span>Azure</span><span>ElevenLabs</span><span>Piper</span></div>
+    </div>
+    <div class="frame">
+      <div class="tag"><span class="dot"></span>BƯỚC 4 · DỰNG</div>
+      <h3>Ra khung 9:16</h3>
+      <p>FFmpeg ghép video, phụ đề và giọng đọc vào khung dọc chuẩn TikTok/Reels, có logo riêng.</p>
+      <div class="engines"><span>1080×1920</span><span>Logo overlay</span><span>Mix âm gốc</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <div class="section-head">
+    <div class="eyebrow">Vì sao dùng công cụ này</div>
+    <h2>Không phải hộp đen — bạn điều khiển từng lớp</h2>
+  </div>
+  <div class="grid">
+    <div class="gcard">
+      <div class="num">01</div>
+      <h4>Chạy lại từng bước</h4>
+      <p>Đã có phụ đề rồi? Bỏ qua bước 1. Muốn đổi giọng đọc mà giữ bản dịch? Chỉ chạy lại bước 3. Mỗi bước là module riêng, không phải pipeline cứng nhắc.</p>
+    </div>
+    <div class="gcard">
+      <div class="num">02</div>
+      <h4>Tải hàng loạt, chạy qua đêm</h4>
+      <p>Đưa cả thư mục video vào hàng đợi, đặt cấu hình một lần, để máy tự xử lý tuần tự — không cần ngồi canh từng video.</p>
+    </div>
+    <div class="gcard">
+      <div class="num">03</div>
+      <h4>Model offline khi cần</h4>
+      <p>M2M100 cho dịch thuật, Piper và VITS cho giọng đọc — tải một lần, dùng mãi không cần internet, không lo phí API.</p>
+    </div>
+    <div class="gcard">
+      <div class="num">04</div>
+      <h4>Tinh chỉnh khung hình dựng</h4>
+      <p>Font phụ đề, cỡ chữ, màu nền, vị trí logo — mọi chi tiết hình ảnh đều chỉnh được trước khi render, không phải hậu kỳ lại từ đầu.</p>
+    </div>
+    <div class="gcard">
+      <div class="num">05</div>
+      <h4>Dòng lệnh cho ai cần tự động hoá</h4>
+      <p>Mỗi bước có CLI riêng với argparse đầy đủ — ghép vào script, cron job, hoặc pipeline CI của riêng bạn.</p>
+    </div>
+    <div class="gcard">
+      <div class="num">06</div>
+      <h4>Tự kiểm tra bản mới</h4>
+      <p>App tự so phiên bản với GitHub, báo khi có bản cập nhật, không cần bạn phải nhớ vào trang tải lại.</p>
+    </div>
+  </div>
+</section>
+
+<!-- AD SLOT 2 — between feature grid and download, natural reading break -->
+<div class="ad-inline">
+  <div class="ad-slot" style="margin:0 auto;">
+    <div class="ad-tag">Quảng cáo</div>
+    <div class="ad-body">
+      <ins class="adsbygoogle"
+           style="display:block"
+           data-ad-client="ca-pub-YOUR_PUBLISHER_ID"
+           data-ad-slot="YOUR_AD_SLOT_ID_2"
+           data-ad-format="auto"
+           data-full-width-responsive="true"></ins>
+      <script>(adsbygoogle = window.adsbygoogle || []).push({});</script>
+    </div>
+  </div>
+</div>
+
+<section id="download" class="download">
+  <div class="eyebrow">● Sẵn sàng</div>
+  <h2>Tải Kudenkudo Video Master Pro</h2>
+  <p>Bộ cài đặt có sẵn FFmpeg, không cần cấu hình thêm. Mở lên là chạy được ngay bước đầu tiên.</p>
+  <a href="#" class="btn btn-primary" style="padding:16px 36px;">⬇ Setup_v6.0.2.exe</a>
+  <div class="specs">
+    <span>WIN 10/11 · 64-BIT</span>
+    <span>~450 MB</span>
+    <span>FFMPEG ĐÃ KÈM</span>
+    <span>KHÔNG QUẢNG CÁO TRONG APP</span>
+  </div>
+</section>
+
+<footer>
+  <span>© 2026 Kudenkudo. Công cụ cá nhân cho người làm nội dung.</span>
+  <div class="flinks">
+    <a href="#">Hướng dẫn</a>
+    <a href="https://www.tiktok.com/@kudenkudo">Tác giả</a>
+    <a href="https://www.tiktok.com/@kudenkudo">Báo lỗi</a>
+  </div>
+</footer>
+
+</body>
+</html>
