@@ -150,3 +150,5 @@ python step4\_render.py video.mp4 vi.srt voice.mp3 --anti-copyright --sub-preset
 
 Dự án được phát hành theo giấy phép **MIT License** — xem chi tiết tại file [LICENSE](LICENSE).
 
+#   k u d e n k u d o - v i d e o - m a s t e r - p r o  
+ 
