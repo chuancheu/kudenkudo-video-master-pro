@@ -1,141 +1,143 @@
 # ⚡ KUDENKUDO VIDEO MASTER PRO
 
-**Phần mềm tự động hóa sản xuất video ngắn All-in-One (TikTok / Reels / YouTube Shorts) viết bằng Python & CustomTkinter.**
+**All-in-One Automated Short-Form Video Production Suite (TikTok / Reels / YouTube Shorts) built with Python & CustomTkinter.**
 
-Quy trình khép kín từ A–Z: **Tải video không logo → Tách lời/giữ BGM gốc (Demucs) → STT Whisper chính xác cao → Dịch thuật & Viết lại kịch bản AI → Lồng tiếng AI đa nền tảng → Cắt video dài thành nhiều Short 9:16 → Phụ đề CapCut Pro & Live Preview Timeline → Anti-Copyright → Auto BGM & Smart Ducking → AI tạo Title/Caption/Hashtag & Ảnh bìa → Xử lý hàng loạt (Batch + Profile Kênh 1-Click).**
+End-to-end automated workflow: **Watermark-Free Video Downloader → Vocal/BGM Separation (Demucs) → High-Accuracy Whisper STT → AI Translation & Script Rewriting → Multi-Engine AI Voiceover → Long-to-Short Auto Clipper (9:16) → CapCut Pro Subtitles & Live Preview Timeline → Anti-Copyright DSP → Auto BGM & Smart Audio Ducking → AI Title/Caption/Hashtag & Thumbnail Hook Generator → Bulk Batch Processing with 1-Click Channel Presets.**
 
-> ⚠️ **THÔNG BÁO CHIA SẺ:**
-> Dự án được phát triển và chia sẻ **miễn phí** cho cộng đồng theo giấy phép **MIT** ([LICENSE](LICENSE)).
+> ⚠️ **COMMUNITY NOTICE:**
+> This project is developed and shared **free of charge** for the community under the **MIT License** ([LICENSE](LICENSE)).
 > - **Facebook:** CHUANCHEU
 > - **TikTok / YouTube / Telegram:** KUDENKUDO
 
 ---
 
-## ✨ Tính năng nổi bật
+## ✨ Key Features
 
-### 1. 🎙️ Nhận diện giọng nói (STT) chính xác cao & Tách nhạc nền Demucs
-- **Tiền xử lý âm thanh FFmpeg**: Tự động trích WAV 16 kHz mono, lọc dải tần giọng nói (`80–8000 Hz`), khử nhiễu (`afftdn`) và chuẩn hoá âm lượng (`loudnorm`) trước khi đưa vào Faster-Whisper.
-- **Tách câu thông minh (`word_timestamps`)**: Tự động ngắt dòng SRT theo dấu câu, khoảng lặng và giới hạn từ/dòng chuẩn TikTok/Shorts.
-- **AI hậu kiểm chính tả & đồng âm**: Dùng Gemini hoặc DeepSeek rà soát lỗi đồng âm, tên riêng và dấu câu trên bản SRT thô.
-- **1-Click Tách lời / Giữ nhạc nền & SFX gốc (`demucs_wrapper.py`)**: Chạy Demucs qua subprocess an toàn (hỗ trợ `htdemucs`, `htdemucs_ft`, `mdx_extra`, tự nhận GPU CUDA), giữ lại toàn bộ nhạc nền & tiếng động gốc để mix cùng giọng lồng tiếng Việt.
+### 1. 🎙️ High-Accuracy Speech-to-Text (STT) & Demucs Vocal Separation
+- **FFmpeg Audio Pre-processing**: Automatically extracts 16 kHz mono WAV, applies speech bandpass filtering (`80–8000 Hz`), light denoising (`afftdn`), and loudness normalization (`loudnorm`) before feeding into Faster-Whisper.
+- **Smart Sentence Splitting (`word_timestamps`)**: Automatically splits long Whisper segments into concise SRT lines based on punctuation, natural pauses, and configurable max words/characters per line for TikTok/Shorts.
+- **AI Post-Correction**: Uses Gemini or DeepSeek to proofread raw SRT transcripts for homophones, proper nouns, and punctuation while preserving exact timestamps.
+- **1-Click Vocal Removal & Original BGM/SFX Retention (`demucs_wrapper.py`)**: Runs Demucs safely via subprocess (supports `htdemucs`, `htdemucs_ft`, `mdx_extra` with automatic CUDA detection), stripping original speech while keeping background music and sound effects intact for mixing with dubbed voiceovers.
 
-### 2. 🤖 Nhóm AI & Tự động hóa hàng loạt
-- **✂️ Long-to-Short Auto Clipper (`long_to_short.py`)**: Đưa video podcast / livestream / review dài vào → Whisper nhận diện → AI (Gemini / DeepSeek / Heuristic) chọn các đoạn cao trào 30–60s → tự cắt clip, dịch chuyển timestamp SRT và render chuẩn 9:16 kèm phụ đề.
-- **📺 Profile Kênh 1-Click (`channel_presets.py`)**: Lưu và chuyển đổi trọn bộ cấu hình (Logo, vị trí/font/màu phụ đề, giọng TTS, BGM & Ducking, Demucs, Anti-Copyright, Watermark) cho từng kênh (VD: *Kênh Tin Tức*, *Kênh Review*, *Kênh Kể Chuyện*), dùng chung cho cả **Pipeline** và **Batch**.
-- **🏷️ AI SEO & Ảnh bìa (`ai_metadata.py`)**: Từ kịch bản/SRT, AI sinh bộ **Title + Caption + Hashtag** tối ưu riêng cho **TikTok**, **Facebook/IG Reels**, **YouTube Shorts** và tự động chọn frame nét/sáng đẹp nhất để vẽ chữ **Hook** xuất ảnh bìa (`_thumb.jpg`).
-- **📋 Bulk Automation Engine (`batch_engine.py`)**: Quét thư mục hàng loạt, hỗ trợ 1-Click Profile Kênh, 1-Click Demucs, tự động sinh AI SEO & Thumbnail sau mỗi video, chịu lỗi an toàn và ước tính ETA.
+### 2. 🤖 AI & Bulk Automation Suite
+- **✂️ Long-to-Short Auto Clipper (`long_to_short.py`)**: Input long podcasts, livestreams, or review videos → Whisper transcribes the full audio → AI (Gemini / DeepSeek / Heuristic) selects top 30–60s climax segments → automatically cuts clips, shifts SRT timestamps to `00:00:00`, and renders 9:16 shorts with burned-in subtitles.
+- **📺 1-Click Channel Presets (`channel_presets.py`)**: Save and switch complete channel profiles (Logo, subtitle position/font/colors, TTS voice, BGM & Ducking, Demucs, Anti-Copyright, Text Watermark) in 1 click (e.g., *News Channel*, *Review Channel*, *Storytelling Channel*), shared across **Pipeline** and **Batch**.
+- **🏷️ AI SEO & Thumbnail Hook Generator (`ai_metadata.py`)**: Generates platform-optimized **Title + Caption + Hashtags** for **TikTok**, **Facebook/IG Reels**, and **YouTube Shorts** from your script/SRT, and automatically picks the sharpest, best-lit video frame to render a bold **Hook** thumbnail (`_thumb.jpg`).
+- **📋 Bulk Automation Engine (`batch_engine.py`)**: Scans folders, supports 1-Click Channel Presets, 1-Click Demucs, optional automatic AI SEO & Thumbnail generation per video, fault-tolerant queue execution, and real-time ETA tracking.
 
-### 3. 🎬 Dựng Video, Phụ đề CapCut Pro & Live Preview
-- **Live Preview & Timeline đa tầng**: Kéo thả Logo PNG và Phụ đề SRT trực tiếp trên Canvas; hỗ trợ Zoom/Pan, Fit/Fill 9:16, Chế độ Rạp phim, Pop-out Window, Auto Captions trên Timeline.
-- **Phụ đề CapCut Pro**: Tự động quét font hệ thống Windows, tuỳ chỉnh màu chữ/viền, hộp nền màu có độ mờ (`BorderStyle=3`), 7 preset thịnh hành, Karaoke word-by-word.
-- **Anti-Copyright Engine & Auto BGM Ducking**: Lật ngang, zoom, speed, lệch màu, micro-noise, pitch shift; tự động chèn nhạc nền từ `bgm/` với `sidechaincompress` tự hạ nhạc khi có thoại.
-- **Đa dạng Engine Dịch & TTS**:
-  - *Dịch*: Gemini AI, DeepSeek, Microsoft Translator, M2M100 (offline), Zipu AI, Google Translate.
-  - *TTS*: Edge-TTS, Azure Neural TTS, ElevenLabs, VieNeu-TTS (offline/clone), OmniVoice (local server), Piper TTS, Vbee, VITS.
+### 3. 🎬 Video Editing, CapCut Pro Subtitles & Live Preview
+- **Multi-Track Timeline & Live Preview**: Drag-and-drop PNG Logo and SRT Subtitles directly on the preview canvas; supports Zoom/Pan, 9:16 Fit/Fill modes, Cinema Mode, Pop-out Preview Window, and Timeline Auto Captions.
+- **CapCut Pro Subtitles**: Automatically discovers installed Windows system fonts, supports custom text/outline colors, semi-transparent background boxes (`BorderStyle=3`), 7 built-in viral presets, and word-by-word Karaoke highlighting.
+- **Anti-Copyright Engine & Auto BGM Ducking**: Horizontal flip, micro-crop/zoom, speed/color/noise adjustments, and pitch shifting; auto-loops background music from `bgm/` with FFmpeg `sidechaincompress` ducking during speech.
+- **Multi-Engine Translation & TTS**:
+  - *Translation*: Gemini AI, DeepSeek, Microsoft Translator, M2M100 (offline), Zipu AI, Google Translate.
+  - *TTS*: Edge-TTS, Azure Neural TTS, ElevenLabs, VieNeu-TTS (offline/voice cloning), OmniVoice (local server), Piper TTS, Vbee, VITS.
 
 ---
 
-## 🖥️ Yêu cầu hệ thống
+## 🖥️ System Requirements
 
-| Thành phần | Tối thiểu | Khuyến nghị |
+| Component | Minimum | Recommended |
 |---|---|---|
-| **Hệ điều hành** | Windows 10 / 11 (64-bit) | Windows 11 (64-bit) |
-| **Python** | 3.10 – 3.13 | 3.11 hoặc 3.12 |
+| **OS** | Windows 10 / 11 (64-bit) | Windows 11 (64-bit) |
+| **Python** | 3.10 – 3.13 | 3.11 or 3.12 |
 | **RAM** | 4 GB | 8 GB – 16 GB |
-| **GPU** | Không bắt buộc (CPU) | NVIDIA CUDA (tăng tốc Whisper, Demucs & Render) |
-| **FFmpeg** | `ffmpeg` & `ffprobe` trong thư mục tool hoặc PATH | Đã tích hợp sẵn cấu hình |
+| **GPU** | Optional (CPU supported) | NVIDIA CUDA GPU (accelerates Whisper, Demucs & Render) |
+| **FFmpeg** | `ffmpeg` & `ffprobe` in project root or `PATH` | Included / configured |
 
 ---
 
-## 🚀 Cài đặt & Khởi chạy
+## 🚀 Installation & Quick Start
 
-### Từ GitHub
+### Clone from GitHub
 ```bash
 git clone https://github.com/chuancheu/kudenkudo-video-master-pro.git
 cd kudenkudo-video-master-pro
 ```
 
-1. **Cài đặt tự động (Windows)**:
-   Chạy `setup.bat` để tự tạo môi trường ảo `kuden_env` và cài đặt các thư viện trong `requirements.txt`.
-   *(Lưu ý: nếu tải từ Google Drive dưới dạng `setup.txt` / `run.txt`, hãy đổi đuôi `.txt` thành `.bat` trước khi chạy).*
-2. **Cài thủ công bằng pip**:
+1. **Automated Setup (Windows)**:
+   Run `setup.bat` to create the `kuden_env` virtual environment and install dependencies from `requirements.txt`.
+   *(Note: If downloaded from Google Drive as `setup.txt` / `run.txt`, rename `.txt` back to `.bat` before running).*
+2. **Manual Setup via pip**:
    ```bash
    python -m venv kuden_env
    kuden_env\Scripts\activate
    pip install -r requirements.txt
    ```
-3. **Bổ sung FFmpeg**:
-   Đặt `ffmpeg.exe` và `ffprobe.exe` vào thư mục gốc dự án (hoặc thêm vào `PATH` hệ thống).
-4. **Khởi chạy ứng dụng**:
+3. **FFmpeg Binaries**:
+   Place `ffmpeg.exe` and `ffprobe.exe` in the project root directory (or ensure they are available in your system `PATH`).
+4. **Launch the Application**:
    ```bash
    run.bat
-   # hoặc:
+   # or:
    kuden_env\Scripts\python.exe app.py
    ```
 
 ---
 
-## 📁 Cấu trúc 
+## 📁 Repository Structure
 
 
-tiktok/
-├── LICENSE                    ← Giấy phép MIT
-├── README.md                  ← Tài liệu hướng dẫn & kiến trúc dự án
-├── .gitignore                 ← Loại trừ venv, models, outputs, binary .exe, config cá nhân
-├── requirements.txt           ← Danh sách thư viện Python
-├── env.example                ← Mẫu biến môi trường (nếu dùng)
-├── setup.bat / run.bat        ← Script cài đặt & khởi chạy nhanh trên Windows
-├── app.py                     ← Giao diện đồ họa chính (CustomTkinter)
-├── config.py                  ← Cấu hình mặc định, quét font hệ thống, helper màu sắc
-├── pipeline.py                ← Điều phối Pipeline 4 bước (Demucs → STT → Dịch → TTS → Render)
-├── batch_engine.py            ← Bộ xử lý hàng loạt (Bulk Automation Engine)
-├── channel_presets.py         ← Quản lý Profile Kênh 1-Click
-├── long_to_short.py           ← Tự động cắt video dài thành nhiều Short 9:16
-├── ai_metadata.py             ← AI tạo Title, Caption, Hashtag & Ảnh bìa (Thumbnail Hook)
-├── demucs_wrapper.py          ← Wrapper chạy Demucs qua subprocess an toàn trên Windows
-├── step1_stt.py               ← Bước 1: Whisper STT + Tiền xử lý FFmpeg + Tách câu + AI sửa lỗi
-├── step2_translate.py         ← Bước 2: Dịch phụ đề đa engine & viết lại kịch bản
-├── step3_voiceover.py         ← Bước 3: Lồng tiếng AI đa nền tảng
-├── step4_render.py            ← Bước 4: FFmpeg Render 9:16, ASS Subtitle, BGM Ducking, Anti-CP
-├── subtitle_effects.py        ← Preset phụ đề CapCut Pro & chèn Emoji
-├── karaoke_align.py           ← Căn chỉnh timing từng từ cho hiệu ứng Karaoke
-├── timeline_widget.py         ← Widget Timeline đa tầng
-├── live_preview_panel.py      ← Khung Live Preview kéo thả thời gian thực
-├── media_panel.py             ← Quản lý tài nguyên Media
-├── video_player_widget.py     ← Trình phát video xem trước (VLC / Canvas)
-├── step_image_render.py       ← Dựng video từ nhiều ảnh (Ken Burns)
-├── step_story_reader.py       ← Đọc Story/Sách nói từ text/docx
-├── step_story_video.py        ← Tạo video Story từ text + ảnh + phụ đề
-├── sfx_library.py             ← Thư viện hiệu ứng âm thanh (SFX)
-├── server_manager.py          ← Quản lý server TTS local
-├── tts_server_panel.py        ← Giao diện điều khiển server TTS
-├── omnivoice_server.py        ← Server OmniVoice local
-├── xtts_server.py             ← Server XTTS local
-├── updater.py & version.json  ← Kiểm tra phiên bản cập nhật
-├── assets/                    ← Logo & ảnh tài nguyên giao diện
-└── engines/                   ← Các adapter engine (Demucs, Edge, Azure, ElevenLabs, Piper, VieNeu...)
+
+```text
+kudenkudo-video-master-pro/
+├── LICENSE                    ← MIT License
+├── README.md                  ← Project documentation
+├── .gitignore                 ← Excludes venv, models, outputs, binaries, and local configs
+├── requirements.txt           ← Python dependencies
+├── env.example                ← Environment variable template
+├── setup.bat / run.bat        ← Windows setup & launch scripts
+├── app.py                     ← Main GUI application (CustomTkinter)
+├── config.py                  ← Default config, system font discovery, color helpers
+├── pipeline.py                ← 4-step pipeline orchestrator (Demucs → STT → Translate → TTS → Render)
+├── batch_engine.py            ← Bulk batch processing engine
+├── channel_presets.py         ← 1-Click Channel Presets manager
+├── long_to_short.py           ← Long-to-Short Auto Clipper
+├── ai_metadata.py             ← AI Title, Caption, Hashtag & Hook Thumbnail generator
+├── demucs_wrapper.py          ← Safe Windows subprocess wrapper for Demucs
+├── step1_stt.py               ← Step 1: Whisper STT + FFmpeg pre-processing + Smart Split + AI Proofread
+├── step2_translate.py         ← Step 2: Multi-engine translation & script rewriting
+├── step3_voiceover.py         ← Step 3: Multi-engine AI voiceover
+├── step4_render.py            ← Step 4: FFmpeg 9:16 render, ASS subtitles, BGM ducking, Anti-Copyright
+├── subtitle_effects.py        ← CapCut Pro subtitle presets & emoji injection
+├── karaoke_align.py           ← Word-level timing alignment for Karaoke
+├── timeline_widget.py         ← Multi-track timeline widget
+├── live_preview_panel.py      ← Real-time drag-and-drop Live Preview canvas
+├── media_panel.py             ← Media asset manager
+├── video_player_widget.py     ← Video preview player (VLC / Canvas)
+├── step_image_render.py       ← Image slideshow to video (Ken Burns)
+├── step_story_reader.py       ← Text/DOCX story reader to audio
+├── step_story_video.py        ← Story text + images + subtitles to video
+├── sfx_library.py             ← Sound effects (SFX) library helper
+├── server_manager.py          ← Local TTS server manager
+├── tts_server_panel.py        ← Local TTS server UI panel
+├── omnivoice_server.py        ← Local OmniVoice server
+├── xtts_server.py             ← Local XTTS server
+├── updater.py & version.json  ← Version check & updater
+├── assets/                    ← UI logos and image assets
+└── engines/                   ← Engine adapters (Demucs, Edge, Azure, ElevenLabs, Piper, VieNeu, etc.)
 ```
 
 ---
 
-## 💻 Sử dụng qua dòng lệnh (CLI)
+## 💻 CLI Usage
 
 ```bash
-# Bước 1: STT với tiền xử lý âm thanh + tách câu thông minh
+# Step 1: Whisper STT with audio pre-processing & smart line splitting
 python step1_stt.py video.mp4 -m small -l zh
 
-# Bước 2: Dịch thuật bằng Gemini AI
+# Step 2: Translate SRT using Gemini AI
 python step2_translate.py raw.srt --engine gemini -k YOUR_GEMINI_KEY
 
-# Bước 3: Lồng tiếng bằng Edge-TTS
+# Step 3: Generate voiceover with Edge-TTS
 python step3_voiceover.py vi.srt --voice vi-VN-NamMinhNeural
 
-# Bước 4: Render 9:16 kèm phụ đề & Anti-Copyright
+# Step 4: Render 9:16 video with CapCut subtitles & Anti-Copyright
 python step4_render.py video.mp4 vi.srt voice.mp3 --anti-copyright --sub-preset capcut_yellow
 ```
 
 ---
 
-## 📄 Giấy phép (License)
+## 📄 License
 
-Dự án được phát hành theo giấy phép **MIT License** — xem chi tiết tại file [LICENSE](LICENSE).
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
