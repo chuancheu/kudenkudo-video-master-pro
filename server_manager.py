@@ -218,6 +218,7 @@ class OmniVoiceServerManager(BaseServerManager):
             # với UnicodeEncodeError trước khi server kịp bind port.
             env["PYTHONIOENCODING"] = "utf-8"
             env["PYTHONUTF8"] = "1"
+            env["USE_HUB_KERNELS"] = "0"
 
             cmd = [
                 kuden_env_PYTHON, self.script_path,

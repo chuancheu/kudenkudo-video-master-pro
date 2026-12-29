@@ -82,65 +82,74 @@ class LivePreviewPanel(ctk.CTkFrame):
         accent = colors.get("accent", "#00d9c0")
         dim = colors.get("dim", "#6b6b70")
 
-        # ── Điều khiển (đóng gói TRƯỚC, side=bottom, để luôn có chỗ) ─────────
-        ctrl = ctk.CTkFrame(self, fg_color="transparent")
+        # ── Điều khiển kiểu CapCut (đóng gói TRƯỚC, side=bottom, để luôn có chỗ) ──
+        ctrl = ctk.CTkFrame(self, fg_color="#151318", corner_radius=8,
+                            border_width=1, border_color="#322c39", height=42)
         ctrl.pack(side="bottom", fill="x", pady=(6, 0))
+        ctrl.pack_propagate(False)
 
         row = ctk.CTkFrame(ctrl, fg_color="transparent")
-        row.pack(fill="x")
+        row.pack(fill="both", expand=True, padx=8, pady=5)
         self._btn_play = ctk.CTkButton(
-            row, text="▶", width=40, height=30, corner_radius=8,
+            row, text="▶", width=36, height=28, corner_radius=14,
             fg_color=accent, hover_color=colors.get("blue_h", accent),
-            text_color="#06232A", font=("Arial", 13, "bold"),
+            text_color="#0e1f1a", font=("Segoe UI", 12, "bold"),
             command=self.toggle_play, state="disabled",
         )
         self._btn_play.pack(side="left", padx=(0, 8))
         self._lbl_time = ctk.CTkLabel(
-            row, text="00:00 / 00:00", width=92, font=("Consolas", 10), text_color=dim)
+            row, text="00:00 / 00:00", width=90, font=("Consolas", 10),
+            text_color=colors.get("text2", "#d8d1de"))
         self._lbl_time.pack(side="left")
 
         # Nút Cửa sổ lớn (Pop-out Window)
         self._btn_popout = ctk.CTkButton(
-            row, text="⛶ Cửa sổ lớn", width=86, height=26, corner_radius=8,
-            fg_color=colors.get("card2", "#1d1d20"), hover_color=colors.get("border", "#2a2a2e"),
-            text_color=colors.get("accent", "#00d9c0"), font=("Arial", 10, "bold"),
+            row, text="⛶", width=32, height=26, corner_radius=7,
+            fg_color="#201c26", hover_color="#2d2735",
+            text_color=accent, font=("Segoe UI", 12, "bold"),
             command=self._handle_popout,
         )
         self._btn_popout.pack(side="right", padx=(6, 0))
 
         self._seg_aspect = ctk.CTkSegmentedButton(
-            row, values=["9:16", "16:9"], width=96, height=26, font=("Arial", 10, "bold"),
-            selected_color="#0f6b60", selected_hover_color="#14857a",
-            unselected_color=colors.get("card2", "#1d1d20"),
-            unselected_hover_color=colors.get("border", "#2a2a2e"),
-            text_color=colors.get("text", "#e8e8ec"), command=self.set_aspect,
+            row, values=["9:16", "16:9"], width=92, height=26,
+            font=("Segoe UI", 10, "bold"), corner_radius=7,
+            fg_color="#1b181f",
+            selected_color="#1C6E5B", selected_hover_color="#248770",
+            unselected_color="#1b181f",
+            unselected_hover_color="#2b2632",
+            text_color=colors.get("text", "#f5f2f7"), command=self.set_aspect,
         )
         self._seg_aspect.set("16:9" if self._aspect == (16, 9) else "9:16")
         self._seg_aspect.pack(side="right", padx=(6, 0))
         # nút chế độ nằm CÙNG HÀNG (pack side=right TRƯỚC slider) để tiết kiệm chiều cao
         self._btn_mode = ctk.CTkButton(
-            row, text="📍 Chỉnh vị trí / kiểu chữ", height=28, corner_radius=8,
-            fg_color=colors.get("card2", "#1d1d20"), hover_color=colors.get("border", "#2a2a2e"),
-            text_color=colors.get("text2", "#c9d1d9"), font=("Arial", 11),
+            row, text="📍 Chỉnh chữ", height=26, width=102, corner_radius=7,
+            fg_color="#201c26", hover_color="#2d2735",
+            border_width=1, border_color="#322c39",
+            text_color=colors.get("text2", "#d8d1de"), font=("Segoe UI", 10, "bold"),
             command=self._toggle_mode, state="disabled",
         )
         self._btn_mode.pack(side="right", padx=(6, 0))
         self._slider = ctk.CTkSlider(
             row, from_=0, to=1000, number_of_steps=1000, height=14,
-            progress_color=accent, button_color=accent, command=self._on_slider_move)
+            fg_color="#2b2632", progress_color=accent,
+            button_color="#F27E8C", button_hover_color="#F799A4",
+            button_length=12, command=self._on_slider_move)
         self._slider.set(0)
         self._slider.configure(state="disabled")
-        self._slider.pack(side="left", fill="x", expand=True, padx=(6, 0))
+        self._slider.pack(side="left", fill="x", expand=True, padx=(8, 8))
         self._slider.bind("<ButtonPress-1>", lambda _e: setattr(self, "_dragging", True))
         self._slider.bind("<ButtonRelease-1>", self._on_slider_release)
 
-        # ── Vùng hiển thị: stage 9:16 căn giữa, co theo không gian còn lại ───
+        # ── Vùng hiển thị: stage 9:16 căn giữa trên nền obsidian sâu (giống CapCut) ──
         # width/height = kích thước YÊU CẦU tối thiểu (stage được place() nên không tự đòi chỗ);
         # thiếu dòng này thì hàng grid chứa preview bị co về gần 0.
-        self._area = tk.Frame(self, bg=colors.get("card", "#18181a"), highlightthickness=0,
+        self._area = tk.Frame(self, bg="#0f0d12", highlightthickness=0,
                               width=150, height=230)
         self._area.pack(fill="both", expand=True)
-        self._stage = tk.Frame(self._area, bg="#000000", highlightthickness=0)
+        self._stage = tk.Frame(self._area, bg="#000000",
+                               highlightthickness=1, highlightbackground="#322c39")
         self.surface = tk.Frame(self._stage, bg="#000000", highlightthickness=0)   # VLC vẽ vào đây
         self.canvas = tk.Canvas(self._stage, width=170, height=300, bg="#000000",
                                 highlightthickness=0)
@@ -249,6 +258,12 @@ class LivePreviewPanel(ctk.CTkFrame):
         else:
             self.canvas.place_forget()
             self.surface.place(x=0, y=0, relwidth=1, relheight=1)
+            try:
+                self.update_idletasks()
+                if self._player is not None:
+                    self._embed()
+            except Exception:
+                pass
 
     # ═════════════════════════════════════════════════════════ API công khai
     def load(self, path: str) -> bool:
@@ -307,16 +322,26 @@ class LivePreviewPanel(ctk.CTkFrame):
     def play(self):
         if self._player is None or not self._path:
             return
+        self._cancel_prime()
         if self._edit_mode:
             self.set_edit_mode(False)
-        self._cancel_prime()
         try:
             self._player.audio_set_mute(False)
-            if self._player.get_state() == vlc.State.Ended:
+            st = self._player.get_state()
+            if st in (vlc.State.Ended, vlc.State.Error):
                 self._player.stop()
-            if self._player.play() == -1:
-                self._fail("VLC từ chối phát (play() trả về -1).")
-                return
+                self._player.set_media(self._instance.media_new(self._path))
+                self._embed()
+            if st == vlc.State.Paused:
+                self._player.set_pause(0)
+                if self._player.get_state() not in (vlc.State.Playing, vlc.State.Buffering, vlc.State.Opening):
+                    if self._player.play() == -1:
+                        self._fail("VLC từ chối phát (play() trả về -1).")
+                        return
+            else:
+                if self._player.play() == -1:
+                    self._fail("VLC từ chối phát (play() trả về -1).")
+                    return
         except Exception as e:
             self._fail(f"play() lỗi: {e!r}")
             return
@@ -387,8 +412,8 @@ class LivePreviewPanel(ctk.CTkFrame):
             return
         t = self.current_seconds()
         if edit:
-            self.pause()
             self._show_edit(True)
+            self.pause()
             self._btn_mode.configure(text="🎞 Quay lại xem video")
         else:
             self._show_edit(False)
@@ -532,3 +557,13 @@ class LivePreviewPanel(ctk.CTkFrame):
         self.seek_seconds(ms / 1000.0)
         if self._on_time:
             self._on_time(ms / 1000.0)
+
+    def set_volume(self, volume_0_to_2: float):
+        """Cập nhật âm lượng phát xem trước VLC (0.0 -> 2.0, giới hạn 0..100%)."""
+        if self._player is None:
+            return
+        try:
+            pct = max(0, min(100, int(round(volume_0_to_2 * 100))))
+            self._player.audio_set_volume(pct)
+        except Exception:
+            pass

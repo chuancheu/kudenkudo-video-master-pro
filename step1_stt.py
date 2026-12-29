@@ -10,7 +10,7 @@ CLI:
   python step1_stt.py video.mp4 -o out.srt --model medium
 """
 from __future__ import annotations
-import os, sys
+import os, sys, re, json, subprocess, tempfile, urllib.request
 
 # Patch tương thích PyAV >= 19.0.0 với faster-whisper (sửa lỗi 'metadata_errors')
 try:
@@ -170,6 +170,176 @@ def load_whisper_model(
     return model
 
 
+def _preprocess_audio_for_stt(
+    input_path: str,
+    ffmpeg: str = "ffmpeg",
+    log_fn: Callable[[str], None] = print,
+) -> str | None:
+    """
+    Tiền xử lý âm thanh trước khi đưa vào Whisper:
+    - Trích WAV 16 kHz mono PCM 16-bit
+    - Lọc dải tần giọng nói (80 Hz - 8000 Hz) + khử nhiễu nhẹ (afftdn) + chuẩn hoá âm lượng (loudnorm)
+    Trả về đường dẫn file WAV tạm hoặc None nếu FFmpeg lỗi.
+    """
+    tmp_wav = tempfile.mktemp(prefix="stt_prep_", suffix=".wav")
+    af = "highpass=f=80,lowpass=f=8000,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11"
+    cmd = [
+        ffmpeg, "-y", "-i", input_path,
+        "-vn", "-ac", "1", "-ar", "16000", "-acodec", "pcm_s16le",
+        "-af", af,
+        tmp_wav,
+    ]
+    try:
+        log_fn("[STT] 🎙 Tiền xử lý audio (lọc tạp âm + chuẩn hoá giọng nói 16kHz)...")
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        if r.returncode == 0 and os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) > 1000:
+            return tmp_wav
+        log_fn("[STT] ⚠ Tiền xử lý FFmpeg không tạo được WAV — dùng file gốc.")
+    except Exception as e:
+        log_fn(f"[STT] ⚠ Bỏ qua tiền xử lý audio ({e}) — dùng file gốc.")
+    try:
+        if os.path.isfile(tmp_wav):
+            os.remove(tmp_wav)
+    except Exception:
+        pass
+    return None
+
+
+def _split_segment_by_words(
+    words: list,
+    max_words: int = 12,
+    max_chars: int = 48,
+) -> list[tuple[float, float, str]]:
+    """
+    Tách 1 segment dài của Whisper thành các câu/dòng SRT ngắn gọn dựa trên word_timestamps:
+    - Ngắt tại dấu câu kết thúc (. ! ? 。 ！ ？)
+    - Ngắt tại dấu phẩy/chấm phẩy (, ; ， ；) khi câu đã đủ dài (>= 50% ngưỡng)
+    - Ngắt khi khoảng lặng giữa 2 từ > 0.7s hoặc vượt quá max_words / max_chars
+    """
+    valid = [w for w in words if getattr(w, "start", None) is not None and getattr(w, "end", None) is not None]
+    if not valid:
+        return []
+
+    strong_end = (".", "!", "?", "。", "！", "？")
+    soft_end = (",", ";", "，", "；", ":")
+
+    chunks: list[tuple[float, float, str]] = []
+    buf: list = []
+
+    def _flush():
+        if not buf:
+            return
+        txt = "".join(getattr(w, "word", "") for w in buf).strip()
+        if txt:
+            chunks.append((float(buf[0].start), float(buf[-1].end), txt))
+        buf.clear()
+
+    for w in valid:
+        w_txt = getattr(w, "word", "") or ""
+        if buf:
+            gap = float(w.start) - float(buf[-1].end)
+            cur_text = "".join(getattr(x, "word", "") for x in buf).strip()
+            next_len = len(cur_text) + len(w_txt)
+            if gap > 0.70 or len(buf) >= max_words or next_len > max_chars:
+                _flush()
+
+        buf.append(w)
+        stripped = w_txt.strip()
+        cur_text = "".join(getattr(x, "word", "") for x in buf).strip()
+        if stripped.endswith(strong_end) and len(buf) >= 2:
+            _flush()
+        elif stripped.endswith(soft_end) and (len(buf) >= max(4, max_words // 2) or len(cur_text) >= max_chars // 2):
+            _flush()
+
+    _flush()
+    return chunks
+
+
+def correct_srt_with_ai(
+    subs: pysubs2.SSAFile,
+    source_lang: str = "",
+    context_prompt: str = "",
+    engine: str = "gemini",
+    api_key: str = "",
+    model_name: str = "gemini-2.0-flash",
+    log_fn: Callable[[str], None] = print,
+    cancel_fn: Callable[[], bool] = lambda: False,
+) -> pysubs2.SSAFile:
+    """
+    Hậu kiểm & sửa lỗi chính tả, từ đồng âm, tên riêng và dấu câu trong SRT thô bằng AI.
+    Giữ nguyên số lượng dòng và timestamp.
+    """
+    key = (api_key or "").strip()
+    if not key or engine not in ("gemini", "deepseek"):
+        log_fn("[STT-AI] ℹ Bỏ qua AI hậu kiểm (chưa có API key hoặc engine không hỗ trợ).")
+        return subs
+
+    events = [ev for ev in subs if not ev.is_comment and ev.text.strip()]
+    if not events:
+        return subs
+
+    log_fn(f"[STT-AI] ✨ Đang hậu kiểm {len(events)} dòng SRT bằng {engine.upper()}...")
+    batch_size = 30
+    fixed_count = 0
+
+    for start_idx in range(0, len(events), batch_size):
+        if cancel_fn():
+            raise RuntimeError("Da huy.")
+        batch = events[start_idx:start_idx + batch_size]
+        lines = [ev.text.replace("\n", " ").strip() for ev in batch]
+        numbered = "\n".join(f"{i+1}. {t}" for i, t in enumerate(lines))
+        ctx_note = f"Context / proper nouns to respect: {context_prompt}\n" if context_prompt else ""
+        lang_note = f"Language: {source_lang}\n" if source_lang else ""
+        prompt = (
+            "You are an expert ASR transcript proofreader. Fix speech-to-text homophone errors, "
+            "misspelled proper nouns, and punctuation in the SAME original language (DO NOT translate).\n"
+            f"{lang_note}{ctx_note}"
+            f"Return ONLY a JSON array of exactly {len(lines)} corrected strings in the exact same order.\n\n"
+            f"{numbered}"
+        )
+        try:
+            raw = ""
+            if engine == "gemini":
+                from google import genai
+                client = genai.Client(api_key=key)
+                resp = client.models.generate_content(
+                    model=model_name or "gemini-2.0-flash",
+                    contents=prompt,
+                )
+                raw = resp.text or ""
+            elif engine == "deepseek":
+                payload = json.dumps({
+                    "model": model_name or "deepseek-chat",
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.2,
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    "https://api.deepseek.com/chat/completions",
+                    data=payload,
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+                )
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    raw = json.loads(r.read().decode("utf-8"))["choices"][0]["message"]["content"]
+
+            clean = re.sub(r"^```(?:json)?\s*", "", raw.strip())
+            clean = re.sub(r"\s*```$", "", clean)
+            m = re.search(r"\[.*\]", clean, re.DOTALL)
+            if m:
+                clean = m.group(0)
+            parsed = json.loads(clean)
+            if isinstance(parsed, list) and len(parsed) == len(batch):
+                for ev, new_txt in zip(batch, parsed):
+                    nt = str(new_txt).strip()
+                    if nt and nt != ev.text.strip():
+                        ev.text = nt
+                        fixed_count += 1
+        except Exception as e:
+            log_fn(f"[STT-AI] ⚠ Batch {start_idx//batch_size + 1} lỗi ({e}) — giữ nguyên bản gốc.")
+
+    log_fn(f"[STT-AI] ✔ Đã sửa/chuẩn hoá {fixed_count} dòng SRT.")
+    return subs
+
+
 def run_stt(
     video_path:    str,
     output_srt:    str,
@@ -184,6 +354,15 @@ def run_stt(
     min_silence_duration_ms: int = 500,
     speech_pad_ms: int = 200,
     use_word_level_timing: bool = True,
+    preprocess_audio: bool = True,
+    ffmpeg:        str = "ffmpeg",
+    smart_split:   bool = True,
+    max_words_per_line: int = 12,
+    max_chars_per_line: int = 48,
+    ai_correct:    bool = False,
+    ai_engine:     str = "gemini",
+    ai_key:        str = "",
+    ai_model:      str = "gemini-2.0-flash",
 ) -> tuple[pysubs2.SSAFile, str]:
     """
     beam_size / best_of: tang -> Whisper xet nhieu gia thuyet hon khi doan tu,
@@ -209,62 +388,100 @@ def run_stt(
 
     model = load_whisper_model(whisper_model, log_fn)
 
+    prep_wav = None
+    stt_input = video_path
+    if preprocess_audio:
+        prep_wav = _preprocess_audio_for_stt(video_path, ffmpeg=ffmpeg, log_fn=log_fn)
+        if prep_wav:
+            stt_input = prep_wav
+
     log_fn("[STT] Bat dau phien am...")
-    segments_gen, info = model.transcribe(
-        video_path,
-        language=language,
-        beam_size=beam_size,
-        best_of=best_of,
-        # Temperature fallback: neu ket qua tin cay thap se tu dong thu lai
-        # o nhiet do cao hon thay vi giu ket qua kem chat luong.
-        temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
-        # True: dung cau truoc lam ngu canh -> giam sai tu do nham am gan
-        # giong nhau. False: tranh "troi van ban" / lap cau o doan dai.
-        condition_on_previous_text=condition_on_previous_text,
-        # Nguong nen: doan co it noi dung moi so voi doan truoc se bi coi
-        # la lap/hallucination va loai bo.
-        compression_ratio_threshold=2.4,
-        log_prob_threshold=-1.0,
-        no_speech_threshold=0.6,
-        vad_filter=True,
-        vad_parameters={
-            "min_silence_duration_ms": min_silence_duration_ms,
-            "speech_pad_ms": speech_pad_ms,
-        },
-        # Goi y tu vung / ten rieng / thuong hieu hay xuat hien trong noi
-        # dung -> giup Whisper nhan dien dung hon (vd ten kenh, tu chuyen nganh).
-        initial_prompt=initial_prompt,
-        # Can cho buoc karaoke_align.py sau nay, va de can lai timing SRT
-        # chinh xac hon o duoi (word-level timestamp).
-        word_timestamps=True,
-    )
+    try:
+        segments_gen, info = model.transcribe(
+            stt_input,
+            language=language,
+            beam_size=beam_size,
+            best_of=best_of,
+            # Temperature fallback: neu ket qua tin cay thap se tu dong thu lai
+            # o nhiet do cao hon thay vi giu ket qua kem chat luong.
+            temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+            # True: dung cau truoc lam ngu canh -> giam sai tu do nham am gan
+            # giong nhau. False: tranh "troi van ban" / lap cau o doan dai.
+            condition_on_previous_text=condition_on_previous_text,
+            # Nguong nen: doan co it noi dung moi so voi doan truoc se bi coi
+            # la lap/hallucination va loai bo.
+            compression_ratio_threshold=2.4,
+            log_prob_threshold=-1.0,
+            no_speech_threshold=0.6,
+            vad_filter=True,
+            vad_parameters={
+                "min_silence_duration_ms": min_silence_duration_ms,
+                "speech_pad_ms": speech_pad_ms,
+            },
+            # Goi y tu vung / ten rieng / thuong hieu hay xuat hien trong noi
+            # dung -> giup Whisper nhan dien dung hon (vd ten kenh, tu chuyen nganh).
+            initial_prompt=initial_prompt,
+            # Can cho buoc karaoke_align.py sau nay, va de can lai timing SRT
+            # chinh xac hon o duoi (word-level timestamp).
+            word_timestamps=True,
+        )
 
-    subs  = pysubs2.SSAFile()
-    count = 0
-    for seg in segments_gen:
-        if cancel_fn():
-            raise RuntimeError("Da huy.")
+        subs  = pysubs2.SSAFile()
+        count = 0
+        for seg in segments_gen:
+            if cancel_fn():
+                raise RuntimeError("Da huy.")
 
-        # Mac dinh dung timestamp cap doan (segment) cua Whisper.
-        start_s, end_s = seg.start, seg.end
+            seg_words = getattr(seg, "words", None) or []
+            if smart_split and seg_words:
+                sub_chunks = _split_segment_by_words(
+                    seg_words, max_words=max_words_per_line, max_chars=max_chars_per_line
+                )
+                if sub_chunks:
+                    for cs, ce, ctxt in sub_chunks:
+                        subs.append(pysubs2.SSAEvent(
+                            start=int(cs * 1000),
+                            end=int(ce * 1000),
+                            text=ctxt,
+                        ))
+                        count += 1
+                    if count % 30 == 0:
+                        log_fn(f"[STT] Da nhan {count} cau...")
+                    continue
 
-        # Neu co word-level timestamp, can lai start/end theo tu dau/cuoi
-        # thuc te -> tranh khoang lang dau/cuoi doan bi tinh vao timing,
-        # day la nguyen nhan pho bien gay SRT lech/cat cau.
-        if use_word_level_timing and getattr(seg, "words", None):
-            words = [w for w in seg.words if w.start is not None and w.end is not None]
-            if words:
-                start_s = words[0].start
-                end_s   = words[-1].end
+            start_s, end_s = seg.start, seg.end
+            if use_word_level_timing and seg_words:
+                words = [w for w in seg_words if w.start is not None and w.end is not None]
+                if words:
+                    start_s = words[0].start
+                    end_s   = words[-1].end
 
-        subs.append(pysubs2.SSAEvent(
-            start=int(start_s * 1000),
-            end=int(end_s * 1000),
-            text=seg.text.strip(),
-        ))
-        count += 1
-        if count % 30 == 0:
-            log_fn(f"[STT] Da nhan {count} cau...")
+            subs.append(pysubs2.SSAEvent(
+                start=int(start_s * 1000),
+                end=int(end_s * 1000),
+                text=seg.text.strip(),
+            ))
+            count += 1
+            if count % 30 == 0:
+                log_fn(f"[STT] Da nhan {count} cau...")
+    finally:
+        if prep_wav and os.path.isfile(prep_wav):
+            try:
+                os.remove(prep_wav)
+            except Exception:
+                pass
+
+    if ai_correct:
+        correct_srt_with_ai(
+            subs=subs,
+            source_lang=info.language,
+            context_prompt=initial_prompt or "",
+            engine=ai_engine,
+            api_key=ai_key,
+            model_name=ai_model,
+            log_fn=log_fn,
+            cancel_fn=cancel_fn,
+        )
 
     subs.save(output_srt, encoding="utf-8")
     log_fn(f"[STT] Xong -- {count} cau | ngon ngu: {info.language} ({info.language_probability:.0%})")

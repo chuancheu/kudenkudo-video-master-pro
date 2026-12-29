@@ -1,12 +1,13 @@
 @echo off
 setlocal EnableExtensions EnableDelayedExpansion
 chcp 65001 >nul
-title KUDENKUDO VIDEO MASTER PRO v6.2.1.7
+
+title KUDENKUDO VIDEO MASTER PRO v0.0.1
 cd /d "%~dp0"
 
 echo.
 echo ============================================================
-echo   KUDENKUDO VIDEO MASTER PRO v6.2.1.7 
+echo   KUDENKUDO VIDEO MASTER PRO v0.0.1
 echo   TOOL DUOC PHAT TRIEN VA PHAN PHOI MIEN PHI
 echo   XIN DUNG MUA BAN HOAC GIAO DICH TOOL NAY
 echo.
@@ -17,9 +18,9 @@ echo   TELEGRAM : KUDENKUDO
 echo ============================================================
 echo.
 
-:: ============================================================
-:: TIM PYTHON
-:: ============================================================
+REM ============================================================
+REM 1. TIM PYTHON (uu tien kuden_env)
+REM ============================================================
 set "PYTHON="
 
 if exist "%~dp0kuden_env\Scripts\python.exe" (
@@ -37,6 +38,7 @@ if exist "%~dp0vmp_env\Scripts\python.exe" (
         goto :python_found
     )
 )
+
 for %%P in (python.exe python3.exe) do (
     for /f "delims=" %%I in ('where %%P 2^>nul') do (
         set "PYTHON=%%I"
@@ -55,10 +57,7 @@ for %%V in (313 312 311 310) do (
     )
 )
 
-echo.
-echo [LOI] Khong tim thay Python.
-echo Cai Python 3.10+ tai: https://www.python.org/downloads/
-echo.
+echo [LOI] Khong tim thay Python 3.10+. Vui long chay setup.bat truoc.
 pause
 exit /b 1
 
@@ -67,124 +66,79 @@ echo [OK] Python: %PYTHON%
 
 echo %PYTHON% | find /i "WindowsApps" >nul
 if not errorlevel 1 (
-    echo.
-    echo [LOI] Dang dung Microsoft Store Alias. 
-    echo Hay tat python.exe trong App Execution Aliases cua Windows Settings.
-    echo.
+    echo [LOI] Dang dung Microsoft Store Alias.
+    echo Hay tat python.exe trong App Execution Aliases hoac chay setup.bat.
     pause
     exit /b 1
 )
 
-:: ============================================================
-:: KIEM TRA TCL/TK  (sua loi "Can't find a usable init.tcl")
-:: ============================================================
+REM ============================================================
+REM 2. KIEM TRA TCL/TK & APP.PY
+REM ============================================================
 set "PYBASE="
-"%PYTHON%" -c "import sys;print(sys.base_prefix)" > "%TEMP%\vmp_pybase.txt" 2>nul
-if exist "%TEMP%\vmp_pybase.txt" set /p PYBASE=<"%TEMP%\vmp_pybase.txt"
-del "%TEMP%\vmp_pybase.txt" >nul 2>&1
+for /f "delims=" %%B in ('"%PYTHON%" -c "import sys;print(sys.base_prefix)" 2^>nul') do set "PYBASE=%%B"
 if defined PYBASE (
     if exist "!PYBASE!\tcl\tcl8.6\init.tcl" (
         set "TCL_LIBRARY=!PYBASE!\tcl\tcl8.6"
         set "TK_LIBRARY=!PYBASE!\tcl\tk8.6"
         echo [OK] Tcl/Tk: !PYBASE!\tcl
     ) else (
-        echo.
-        echo [LOI] Python cua ban thieu Tcl/Tk.
-        echo Khong thay: !PYBASE!\tcl\tcl8.6\init.tcl
-        echo Cach sua: mo lai file cai Python, chon Modify, tick "tcl/tk and IDLE", bam Install.
-        echo.
+        echo [LOI] Python thieu Tcl/Tk (!PYBASE!\tcl\tcl8.6\init.tcl^).
+        echo Mo lai bo cai Python -^> Modify -^> tick "tcl/tk and IDLE" -^> Install.
         pause
         exit /b 1
     )
 )
 
 if not exist "%~dp0app.py" (
-    echo.
-    echo [LOI] Khong tim thay app.py. Hay de file run.bat chung folder voi app.py!
-    echo.
+    echo [LOI] Khong tim thay app.py trong thu muc hien tai.
     pause
     exit /b 1
 )
 echo [OK] app.py
 
-:: ============================================================
-:: KIEM TRA PIP
-:: ============================================================
-echo.
-echo [..] Kiem tra pip...
-"%PYTHON%" -m pip --version >nul 2>&1
-if errorlevel 1 (
-    echo [!] Pip loi. Dang sua bang ensurepip...
-    "%PYTHON%" -m ensurepip --upgrade >nul 2>&1
-    
-    "%PYTHON%" -m pip --version >nul 2>&1
-    if errorlevel 1 (
-        set "GETPIP=%TEMP%\get-pip.py"
-        powershell -Command "[Net.ServicePointManager]::SecurityProtocol='Tls12';(New-Object Net.WebClient).DownloadFile('https://bootstrap.pypa.io/get-pip.py','%GETPIP%')"
-        if exist "%GETPIP%" (
-            "%PYTHON%" "%GETPIP%"
-            del "%GETPIP%" >nul 2>&1
-        )
-    )
-)
-echo [OK] Pip san sang
-
-:: ============================================================
-:: KIEM TRA THU VIEN (Da dong bo day du)
-:: ============================================================
-echo.
-echo [..] Kiem tra package...
+REM ============================================================
+REM 3. KIEM TRA THU VIEN COT LOI
+REM ============================================================
 "%PYTHON%" -c "import customtkinter,pysubs2,pydub,PIL,numpy,soundfile,yt_dlp,edge_tts,deep_translator,requests,faster_whisper; from google import genai" >nul 2>&1
 if errorlevel 1 (
-    echo [!] Dang cai dat/cap nhat package...
-    ping 8.8.8.8 -n 1 >nul 2>&1
-    if errorlevel 1 (
-        echo.
-        echo [LOI] Khong co ket noi Internet de tai thu vien.
-        pause
-        exit /b 1
-    )
-
-    "%PYTHON%" -m pip install --upgrade pip || echo Khong the cap nhat pip.
-    "%PYTHON%" -m pip install --upgrade customtkinter pysubs2 pydub pillow numpy soundfile edge-tts deep-translator google-genai faster-whisper requests yt-dlp
-    
-    if errorlevel 1 (
-        echo.
-        echo [LOI] Cai package that bai.
-        pause
-        exit /b 1
-    )
-)
-echo [OK] Package san sang
-
-:: Kiem tra Demucs (Tuy chon)
-"%PYTHON%" -c "import demucs" >nul 2>&1
-if errorlevel 1 (
-    echo [Luu y] Demucs -Tach vocal chua cai. Chay lenh neu can: %PYTHON% -m pip install demucs
-)
-
-:: ============================================================
-:: KIEM TRA FFMPEG
-:: ============================================================
-where ffmpeg >nul 2>&1
-if errorlevel 1 (
-    if exist "%~dp0ffmpeg.exe" (
-        set "PATH=%~dp0;%PATH%"
-        echo [OK] FFmpeg local
+    echo [!] Thieu thu vien. Dang tu dong cai tu requirements.txt...
+    if exist "%~dp0requirements.txt" (
+        "%PYTHON%" -m pip install --upgrade -r "%~dp0requirements.txt"
+        if errorlevel 1 (
+            echo [LOI] Cai thu vien that bai. Vui long chay setup.bat.
+            pause
+            exit /b 1
+        )
     ) else (
-        echo [CANH BAO] Khong tim thay ffmpeg.exe. Tinh nang render video se bi loi!
+        echo [LOI] Khong tim thay requirements.txt. Vui long chay setup.bat.
+        pause
+        exit /b 1
     )
+)
+echo [OK] Thu vien san sang
+
+REM ============================================================
+REM 4. UU TIEN FFMPEG LOCAL TRONG THU MUC TOOL
+REM ============================================================
+if exist "%~dp0ffmpeg.exe" (
+    set "PATH=%~dp0;%PATH%"
+    echo [OK] FFmpeg local
 ) else (
-    echo [OK] FFmpeg PATH
+    where ffmpeg >nul 2>&1
+    if errorlevel 1 (
+        echo [CANH BAO] Khong tim thay ffmpeg.exe. Tinh nang render video co the bi loi!
+    ) else (
+        echo [OK] FFmpeg PATH
+    )
 )
 
-:: ============================================================
-:: KHOI DONG APP
-:: ============================================================
-:launch
+REM ============================================================
+REM 5. KHOI DONG UNG DUNG
+REM ============================================================
 echo.
 echo ============================================================
-echo Khoi dong ung dung...
+echo   Dang khoi dong Kudenkudo Video Master Pro v0.0.1...
 echo ============================================================
 set "LOGFILE=%~dp0error.log"
 if exist "%LOGFILE%" del "%LOGFILE%" >nul 2>&1
@@ -202,13 +156,11 @@ if %EXITCODE% neq 0 (
         type "%LOGFILE%"
         echo ---------------------------------
     )
-    echo Luu log tai: %LOGFILE%
+    echo Da luu log tai: %LOGFILE%
     pause
     exit /b %EXITCODE%
 )
 
 echo.
-echo ============================================================
 echo Ung dung da dong binh thuong.
-echo ============================================================
 exit /b 0

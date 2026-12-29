@@ -114,6 +114,8 @@ class LogoOptions:
     pos_y_pct: float = 90.0     # dùng khi position == "custom": % chiều dọc tâm logo (0-100)
     start_sec: float | None = None  # thời điểm bắt đầu hiện logo (giây), None = từ đầu
     end_sec:   float | None = None  # thời điểm kết thúc hiện logo (giây), None = đến hết
+    anim:      str   = "none"   # none | fade | slide_up | slide_down | slide_left | slide_right | bounce
+    anim_dur:  float = 0.4      # thời lượng hiệu ứng chuyển động (giây)
 
 
 @dataclass
@@ -145,6 +147,7 @@ class TextOverlayStyle:
     fade_out_sec: float = 0.3
     pos_x_pct:    float = 50.0     # % chiều rộng — neo giữa theo chiều ngang
     pos_y_pct:    float = 15.0     # % chiều cao — mặc định gần đỉnh, khác watermark góc
+    anim:         str   = "fade"   # none | fade | slide_up | slide_down | slide_left | bounce
 
 
 @dataclass
@@ -203,6 +206,8 @@ class RenderOptions:
     karaoke_words: dict          = field(default_factory=dict)  # {event_index: [(text,start,end),...]} — xem karaoke_align.py
     keep_orig:     bool          = True
     mix_ratio:     float         = 0.4
+    orig_volume:   float | None  = None  # Âm lượng video gốc (0.0 -> 2.0); None = dùng mix_ratio
+    voice_volume:  float         = 1.0   # Âm lượng giọng đọc/voiceover (0.0 -> 2.0)
     duck_mode:     bool          = False  # True = TỰ ĐỘNG hạ âm lượng audio gốc/nhạc nền
                                             # CHỈ lúc giọng thuyết minh đang phát ra tiếng
                                             # (sidechaincompress — nghe theo năng lượng thực
@@ -231,6 +236,7 @@ class RenderOptions:
     video_pan_y:     float       = 50.0   # % dịch tâm theo chiều dọc (0=trên, 50=giữa, 100=dưới)
     separate_vocals: bool        = False  # True = tách vocal trước khi mix (dùng Demucs)
     demucs_model:    str         = "htdemucs"  # Model Demucs
+    pre_separated_bg_audio: str  = ""     # Đường dẫn no_vocals.wav đã tách sẵn từ Pipeline (tránh tách lại)
     auto_trim_to_audio: bool     = False  # True = tự động cắt bớt video nếu DÀI HƠN audio TTS,
                                             # để độ dài video output khớp đúng với voiceover
                                             # (chỉ cắt bớt — không kéo dài video nếu video ngắn hơn audio)
@@ -240,6 +246,8 @@ class RenderOptions:
     jump_cut_silence_thresh: float = -30.0  # dB (ngưỡng âm lượng để coi là im lặng)
     jump_cut_min_duration:   float = 0.4   # giây (thời gian im lặng tối thiểu để cắt)
     jump_cut_margin:         float = 0.05  # giây (khoảng đệm trước và sau mỗi đoạn nói)
+    video_clips:             list[dict] = field(default_factory=list)  # Multi-clip / B-roll & xfade
+    sfx_clips:               list[dict] = field(default_factory=list)  # Hiệu ứng âm thanh SFX trên timeline
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -417,15 +425,20 @@ def _srt_to_ass_tempfile(
     s.outline    = max(1, round(style.outline * scale_v))
     s.shadow     = max(0, round(style.shadow * scale_v))
 
-    # Nền (hộp màu) phía sau chữ: BorderStyle=3 = ASS vẽ hộp đục thay vì viền+bóng đổ,
-    # màu hộp lấy từ BackColour. Khi bật, dùng bg_margin_v riêng; khi tắt, giữ nguyên margin_v.
+    # Nền (hộp màu) phía sau chữ: BorderStyle=3 = ASS vẽ hộp đục thay vì viền+bóng đổ.
+    # QUAN TRỌNG trong chuẩn ASS (libass): với BorderStyle=3, màu của hộp nền
+    # được lấy từ OutlineColour (KHÔNG phải BackColour — BackColour chỉ là bóng đổ).
     if style.bg_box:
-        s.borderstyle = 3
-        s.backcolor   = _rgb_opacity_to_ass_color(style.bg_color, style.bg_opacity)
-        s.marginv     = round(style.bg_margin_v * (target_h / 1080.0))
+        box_col = _rgb_opacity_to_ass_color(style.bg_color, style.bg_opacity)
+        s.borderstyle  = 3
+        s.outlinecolor = box_col
+        s.backcolor    = box_col
+        s.outline      = max(6, round(style.outline * scale_v))
+        s.marginv      = round(style.bg_margin_v * (target_h / 1080.0))
     else:
-        s.borderstyle = 1
-        s.marginv     = round(style.margin_v * (target_h / 1080.0))
+        s.borderstyle  = 1
+        s.outlinecolor = _to_color(style.outline_color)
+        s.marginv      = round(style.margin_v * (target_h / 1080.0))
 
     # Chuyển màu ASS → pysubs2.Color
     def _to_color(ass_hex: str) -> pysubs2.Color:
@@ -446,7 +459,6 @@ def _srt_to_ass_tempfile(
         s.secondarycolor = _to_color(style.primary_color)
     else:
         s.primarycolor = _to_color(style.primary_color)
-    s.outlinecolor = _to_color(style.outline_color)
     subs.styles["Default"] = s
 
     # Kéo thả tự do: chèn override \pos(x,y) vào đầu MỖI dòng thoại.
@@ -518,7 +530,29 @@ def _logo_filter(logo: LogoOptions, logo_idx: int, src: str,
         }
         x, y = pos_map.get(logo.position, pos_map["bottom"])
 
-    scale_f = f"[{logo_idx}:v]scale={logo_w}:-1[logo_s]"
+    scale_chain = f"[{logo_idx}:v]scale={logo_w}:-1"
+    anim = (getattr(logo, "anim", "none") or "none").lower()
+    d = max(0.1, float(getattr(logo, "anim_dur", 0.4) or 0.4))
+    t0 = float(logo.start_sec) if logo.start_sec is not None else 0.0
+
+    if anim == "fade":
+        scale_chain += f",format=rgba,fade=t=in:st={t0:.3f}:d={d:.3f}:alpha=1"
+        if logo.end_sec is not None and logo.end_sec > t0 + d:
+            scale_chain += f",fade=t=out:st={max(t0, logo.end_sec - d):.3f}:d={d:.3f}:alpha=1"
+    elif anim in ("slide_up", "slide_down", "slide_left", "slide_right", "bounce"):
+        ease = f"(1-pow(1-min(1,max(0,(t-{t0:.3f})/{d:.3f})),3))"
+        if anim == "slide_up":
+            y = f"({y})+(1-{ease})*120"
+        elif anim == "slide_down":
+            y = f"({y})-(1-{ease})*120"
+        elif anim == "slide_left":
+            x = f"({x})+(1-{ease})*160"
+        elif anim == "slide_right":
+            x = f"({x})-(1-{ease})*160"
+        elif anim == "bounce":
+            y = f"({y})-abs(sin((t-{t0:.3f})*10))*max(0,1-(t-{t0:.3f})/{d:.3f})*45"
+
+    scale_f = f"{scale_chain}[logo_s]"
     enable_clause = ""
     if logo.start_sec is not None and logo.end_sec is not None:
         enable_clause = f":enable='between(t,{logo.start_sec:.3f},{logo.end_sec:.3f})'"
@@ -526,7 +560,7 @@ def _logo_filter(logo: LogoOptions, logo_idx: int, src: str,
         enable_clause = f":enable='gte(t,{logo.start_sec:.3f})'"
     elif logo.end_sec is not None:
         enable_clause = f":enable='lte(t,{logo.end_sec:.3f})'"
-    overlay = f"{src}[logo_s]overlay={x}:{y}{enable_clause}[logo_out]"
+    overlay = f"{src}[logo_s]overlay=x='{x}':y='{y}'{enable_clause}[logo_out]"
     return f"{scale_f};{overlay}", "[logo_out]"
 
 
@@ -640,6 +674,10 @@ def _text_overlay_item_filter(style: TextOverlayStyle, item: TextOverlayItem) ->
     fi = min(max(0.0, style.fade_in_sec), dur_clip / 2)
     fo = min(max(0.0, style.fade_out_sec), dur_clip / 2)
 
+    anim = (getattr(style, "anim", "fade") or "fade").lower()
+    if anim == "none":
+        fi, fo = 0.0, 0.0
+
     if fi > 0 or fo > 0:
         alpha_expr = (
             f"if(lt(t,{st}+{fi}),(t-{st})/{max(fi,0.001)},"
@@ -652,6 +690,15 @@ def _text_overlay_item_filter(style: TextOverlayStyle, item: TextOverlayItem) ->
     fontcolor = f"0x{color_hex}@{opacity}"
     x = f"(w*{style.pos_x_pct}/100)-text_w/2"
     y = f"(h*{style.pos_y_pct}/100)-text_h/2"
+    ad = min(0.45, dur_clip / 2)
+    if anim == "slide_up":
+        y = f"({y})+pow(max(0,1-(t-{st})/{ad:.3f}),2)*60"
+    elif anim == "slide_down":
+        y = f"({y})-pow(max(0,1-(t-{st})/{ad:.3f}),2)*60"
+    elif anim == "slide_left":
+        x = f"({x})+pow(max(0,1-(t-{st})/{ad:.3f}),2)*120"
+    elif anim == "bounce":
+        y = f"({y})-abs(sin((t-{st})*12))*max(0,1-(t-{st})/{ad:.3f})*28"
 
     box_part = ""
     if style.box:
@@ -894,6 +941,93 @@ def apply_smart_jumpcut(
     return video_path
 
 
+def _build_multiclip_sequence(
+    clips: list[dict],
+    opts: RenderOptions,
+    log_fn: Callable = print,
+    cancel_fn: Callable = lambda: False,
+) -> str:
+    """Ghép nhiều clip video / B-roll kèm chuyển cảnh xfade thành 1 file tạm."""
+    valid = []
+    for c in clips:
+        p = c.get("path") or opts.video_path
+        if p and os.path.exists(p):
+            dur = max(0.2, float(c.get("end", 0.0)) - float(c.get("start", 0.0)))
+            valid.append({
+                "path": p,
+                "src_start": max(0.0, float(c.get("src_start", 0.0))),
+                "dur": dur,
+                "transition": c.get("transition", "none") or "none",
+                "transition_dur": float(c.get("transition_dur", 0.5) or 0.5),
+            })
+    if not valid:
+        return opts.video_path
+
+    w0, h0 = _get_video_size(opts.ffprobe, valid[0]["path"])
+    if opts.keep_resolution and w0 > 0 and h0 > 0:
+        tw, th = w0 - (w0 % 2), h0 - (h0 % 2)
+    else:
+        tw, th = OUT_W, OUT_H
+    bg = opts.bg_color.lstrip("#") or "3a3a3a"
+
+    out_tmp = os.path.join(tempfile.gettempdir(), f"multiclip_{int(time.time() * 1000)}.mp4")
+    cmd = [opts.ffmpeg, "-y"]
+    fc_parts: list[str] = []
+
+    for i, c in enumerate(valid):
+        cmd += ["-ss", f"{c['src_start']:.3f}", "-t", f"{c['dur']:.3f}", "-i", c["path"]]
+        fc_parts.append(
+            f"[{i}:v]scale={tw}:{th}:force_original_aspect_ratio=decrease,"
+            f"pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:color=#{bg},setsar=1,fps=30,format=yuv420p,"
+            f"setpts=PTS-STARTPTS[v{i}]"
+        )
+        if _has_audio(opts.ffprobe, c["path"]):
+            fc_parts.append(
+                f"[{i}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"atrim=0:{c['dur']:.3f},asetpts=PTS-STARTPTS[a{i}]"
+            )
+        else:
+            fc_parts.append(f"aevalsrc=0:d={c['dur']:.3f}:s=44100:c=stereo[a{i}]")
+
+    cur_v, cur_a = "[v0]", "[a0]"
+    cum_dur = valid[0]["dur"]
+    for i in range(1, len(valid)):
+        c = valid[i]
+        trans = c["transition"]
+        td = c["transition_dur"]
+        if trans == "none" or td <= 0.05:
+            fc_parts.append(f"{cur_v}{cur_a}[v{i}][a{i}]concat=n=2:v=1:a=1[xv{i}][xa{i}]")
+            cum_dur += c["dur"]
+        else:
+            td = min(td, cum_dur * 0.45, c["dur"] * 0.45)
+            offset = max(0.0, cum_dur - td)
+            fc_parts.append(f"{cur_v}[v{i}]xfade=transition={trans}:duration={td:.3f}:offset={offset:.3f}[xv{i}]")
+            fc_parts.append(f"{cur_a}[a{i}]acrossfade=d={td:.3f}:c1=tri:c2=tri[xa{i}]")
+            cum_dur = offset + c["dur"]
+        cur_v, cur_a = f"[xv{i}]", f"[xa{i}]"
+
+    cmd += [
+        "-filter_complex", ";".join(fc_parts),
+        "-map", cur_v, "-map", cur_a,
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "16",
+        "-c:a", "aac", "-b:a", "192k", out_tmp,
+    ]
+    log_fn(f"[RENDER] 🎞 Đang ghép {len(valid)} clip video & hiệu ứng chuyển cảnh...")
+    kw: dict = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+    if os.name == "nt":
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    proc = subprocess.Popen(cmd, **kw)
+    while proc.poll() is None:
+        if cancel_fn():
+            proc.terminate()
+            raise RuntimeError("Đã hủy quá trình ghép multi-clip.")
+        time.sleep(0.2)
+    if proc.returncode != 0 or not os.path.exists(out_tmp):
+        err_tail = (proc.stdout.read() if proc.stdout else "")[-600:]
+        raise RuntimeError(f"Ghép multi-clip thất bại (code {proc.returncode}): {err_tail}")
+    return out_tmp
+
+
 def run_render(
     opts:        RenderOptions,
     log_fn:      Callable = print,
@@ -905,14 +1039,28 @@ def run_render(
     if not os.path.exists(opts.video_path):
         raise RuntimeError(f"Không tìm thấy Video: {opts.video_path}")
 
-    # Áp dụng Smart Jump-Cut nếu được kích hoạt
+    # Ghép Multi-clip / B-roll & Chuyển cảnh (xfade) nếu có >1 clip hoặc clip đã cắt/trim
     working_video = opts.video_path
+    _multiclip_tmp = None
+    _vclips = getattr(opts, "video_clips", None) or []
+    if _vclips:
+        _orig_dur = _get_duration(opts.ffprobe, opts.video_path)
+        _need_assemble = (
+            len(_vclips) > 1
+            or float(_vclips[0].get("src_start", 0.0)) > 0.05
+            or (_orig_dur > 0 and abs((float(_vclips[0].get("end", 0.0)) - float(_vclips[0].get("start", 0.0))) - _orig_dur) > 0.25)
+        )
+        if _need_assemble:
+            _multiclip_tmp = _build_multiclip_sequence(_vclips, opts, log_fn=log_fn, cancel_fn=cancel_fn)
+            working_video = _multiclip_tmp
+
+    # Áp dụng Smart Jump-Cut nếu được kích hoạt
     if getattr(opts, "jump_cut", False):
         jc_tmp = os.path.join(tempfile.gettempdir(), f"jumpcut_{int(time.time())}.mp4")
         working_video = apply_smart_jumpcut(
             ffmpeg=opts.ffmpeg,
             ffprobe=opts.ffprobe,
-            video_path=opts.video_path,
+            video_path=working_video,
             out_path=jc_tmp,
             silence_thresh=getattr(opts, "jump_cut_silence_thresh", -30.0),
             min_silence_dur=getattr(opts, "jump_cut_min_duration", 0.4),
@@ -965,9 +1113,13 @@ def run_render(
                 f"— không cần cắt."
             )
 
-    # ── Tách vocal (Demucs) nếu được bật ─────────────────────────────────────
+    # ── Tách vocal (Demucs) nếu được bật (hoặc dùng bản đã tách sẵn từ Pipeline) ─
     _demucs_tmp_dir = None
-    if opts.separate_vocals and has_orig:
+    _pre_bg = getattr(opts, "pre_separated_bg_audio", "") or ""
+    if _pre_bg and os.path.exists(_pre_bg) and has_orig:
+        _bg_audio = _pre_bg
+        log_fn(f"[RENDER] 🎵 Dùng nhạc nền Demucs đã tách sẵn: {os.path.basename(_bg_audio)}")
+    elif opts.separate_vocals and has_orig:
         try:
             from engines.demucs_engine import (  # type: ignore
                 extract_audio_from_video, separate_vocals as _demucs_sep
@@ -1108,6 +1260,20 @@ def run_render(
         inputs += ["-i", _bg_audio]
         orig_a_tag = f"[{demucs_idx}:a]"
 
+    # Chuẩn hoá âm lượng video gốc & voiceover (0.0 -> 2.0)
+    eff_orig_vol = max(0.0, min(2.0, float(opts.mix_ratio if opts.orig_volume is None else opts.orig_volume)))
+    eff_voice_vol = max(0.0, min(2.0, float(opts.voice_volume)))
+    log_fn(f"[AUDIO] 🔊 Âm lượng: Video={eff_orig_vol:.0%} · Voice={eff_voice_vol:.0%}")
+
+    # Tạo stream voiceover đã chỉnh âm lượng (nếu có voice)
+    voice_a_tag = ""
+    if has_voice:
+        if abs(eff_voice_vol - 1.0) > 0.005:
+            parts.append(f"[{audio_idx}:a]volume={eff_voice_vol:.3f}[voice_vol]")
+            voice_a_tag = "[voice_vol]"
+        else:
+            voice_a_tag = f"[{audio_idx}:a]"
+
     # Chuẩn bị BGM stream (nếu có)
     if has_bgm and bgm_idx is not None:
         dur_target = trim_target_dur if trim_target_dur > 0 else dur
@@ -1118,40 +1284,43 @@ def run_render(
         parts.append(f"[{bgm_idx}:a]{','.join(bgm_filters)}[bgm_base]")
         duck_ratio = max(3.0, min(20.0, opts.bgm.volume / max(0.005, opts.bgm.duck_volume) * 2.2))
 
-        # Phân nhánh theo sự hiện diện của Voiceover và Audio gốc:
-        if has_voice and keep_orig:
+        # Phân nhánh theo sự hiện diện của Voiceover và Audio gốc (hoặc Demucs no_vocals):
+        _keep_orig_or_demucs = keep_orig or bool(_bg_audio)
+        if has_voice and _keep_orig_or_demucs:
             # Có cả 3 luồng: Voiceover, Nhạc nền BGM, Audio gốc
             if opts.bgm.ducking:
-                parts.append(f"[{audio_idx}:a]asplit=3[v_main][v_bgm_sc][v_orig_sc]")
+                parts.append(f"{voice_a_tag}asplit=3[v_main][v_bgm_sc][v_orig_sc]")
                 parts.append(f"[bgm_base][v_bgm_sc]sidechaincompress=threshold=0.03:ratio={duck_ratio:.1f}:attack=15:release=350:makeup=1[bgm_ducked]")
                 if opts.duck_mode:
                     parts.append(f"{orig_a_tag}[v_orig_sc]sidechaincompress=threshold={opts.duck_threshold}:ratio={opts.duck_ratio}:attack={opts.duck_attack}:release={opts.duck_release}:makeup=1[orig_ducked]")
                     parts.append("[v_main][bgm_ducked][orig_ducked]amix=inputs=3:duration=first:dropout_transition=2:normalize=0[a_out]")
                 else:
-                    parts.append(f"{orig_a_tag}volume={opts.mix_ratio:.2f}[orig_vol]")
+                    parts.append(f"{orig_a_tag}volume={eff_orig_vol:.3f}[orig_vol]")
                     parts.append("[v_main][bgm_ducked][orig_vol]amix=inputs=3:duration=first:dropout_transition=2:normalize=0[a_out]")
             else:
-                parts.append(f"[{audio_idx}:a][bgm_base]{orig_a_tag}amix=inputs=3:duration=first:dropout_transition=2:normalize=0[a_out]")
+                parts.append(f"{orig_a_tag}volume={eff_orig_vol:.3f}[orig_vol]")
+                parts.append(f"{voice_a_tag}[bgm_base][orig_vol]amix=inputs=3:duration=first:dropout_transition=2:normalize=0[a_out]")
             map_args = ["-map", "[v_out]", "-map", "[a_out]"]
 
         elif has_voice:
             # Có Voiceover + Nhạc nền BGM (không giữ audio gốc)
             if opts.bgm.ducking:
-                parts.append(f"[{audio_idx}:a]asplit=2[v_main][v_bgm_sc]")
+                parts.append(f"{voice_a_tag}asplit=2[v_main][v_bgm_sc]")
                 parts.append(f"[bgm_base][v_bgm_sc]sidechaincompress=threshold=0.03:ratio={duck_ratio:.1f}:attack=15:release=350:makeup=1[bgm_ducked]")
                 parts.append("[v_main][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_out]")
             else:
-                parts.append(f"[{audio_idx}:a][bgm_base]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_out]")
+                parts.append(f"{voice_a_tag}[bgm_base]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_out]")
             map_args = ["-map", "[v_out]", "-map", "[a_out]"]
 
         elif keep_orig:
             # Không có Voiceover, có Audio gốc + Nhạc nền BGM
+            parts.append(f"{orig_a_tag}volume={eff_orig_vol:.3f}[orig_vol]")
             if opts.bgm.ducking:
-                parts.append(f"{orig_a_tag}asplit=2[orig_play][orig_sc]")
+                parts.append("[orig_vol]asplit=2[orig_play][orig_sc]")
                 parts.append(f"[bgm_base][orig_sc]sidechaincompress=threshold=0.03:ratio={duck_ratio:.1f}:attack=15:release=350:makeup=1[bgm_ducked]")
                 parts.append("[orig_play][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_out]")
             else:
-                parts.append(f"{orig_a_tag}[bgm_base]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_out]")
+                parts.append("[orig_vol][bgm_base]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_out]")
             map_args = ["-map", "[v_out]", "-map", "[a_out]"]
 
         else:
@@ -1162,33 +1331,37 @@ def run_render(
     elif _bg_audio and has_voice:
         # Không có BGM: Có Demucs no_vocals + voiceover
         if opts.duck_mode:
-            parts.append(_duck_filter(orig_a_tag, f"[{audio_idx}:a]", opts, "[a_out]"))
+            parts.append(_duck_filter(orig_a_tag, voice_a_tag, opts, "[a_out]"))
         else:
+            parts.append(f"{orig_a_tag}volume={eff_orig_vol:.3f}[orig_vol]")
             parts.append(
-                f"[{audio_idx}:a]{orig_a_tag}"
-                f"amix=inputs=2:duration=first:dropout_transition=2:"
-                f"weights=1 {opts.mix_ratio}[a_out]"
+                f"{voice_a_tag}[orig_vol]"
+                f"amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_out]"
             )
         map_args = ["-map", "[v_out]", "-map", "[a_out]"]
     elif has_voice and keep_orig:
         # Không có BGM: Có voice + giữ audio gốc → mix 2 luồng
         if opts.duck_mode:
-            parts.append(_duck_filter(orig_a_tag, f"[{audio_idx}:a]", opts, "[a_out]"))
+            parts.append(_duck_filter(orig_a_tag, voice_a_tag, opts, "[a_out]"))
         else:
+            parts.append(f"{orig_a_tag}volume={eff_orig_vol:.3f}[orig_vol]")
             parts.append(
-                f"{orig_a_tag}[{audio_idx}:a]"
-                f"amix=inputs=2:duration=first:"
-                f"dropout_transition=2:"
-                f"weights=1 {opts.mix_ratio}"
-                f"[a_out]"
+                f"[orig_vol]{voice_a_tag}"
+                f"amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_out]"
             )
         map_args = ["-map", "[v_out]", "-map", "[a_out]"]
     elif has_voice:
         # Chỉ có voice, không giữ audio gốc
-        map_args = ["-map", "[v_out]", "-map", f"{audio_idx}:a"]
+        if voice_a_tag != f"[{audio_idx}:a]":
+            map_args = ["-map", "[v_out]", "-map", voice_a_tag]
+        else:
+            map_args = ["-map", "[v_out]", "-map", f"{audio_idx}:a"]
     elif keep_orig:
         # Không có voice, giữ audio gốc
-        if ac_a_filters:
+        if abs(eff_orig_vol - 1.0) > 0.005:
+            parts.append(f"{orig_a_tag}volume={eff_orig_vol:.3f}[orig_vol]")
+            map_args = ["-map", "[v_out]", "-map", "[orig_vol]"]
+        elif ac_a_filters:
             map_args = ["-map", "[v_out]", "-map", "[orig_a_prepped]"]
         else:
             map_args = ["-map", "[v_out]", "-map", "0:a"]
@@ -1196,6 +1369,39 @@ def run_render(
         # Không có voice, không có audio gốc → render mute
         log_fn("[RENDER] ⚠ Không có audio nào — render mute.")
         map_args = ["-map", "[v_out]", "-an"]
+
+    # 5b: Mix các hiệu ứng âm thanh (SFX) từ Timeline nếu có
+    valid_sfx = [
+        s for s in (getattr(opts, "sfx_clips", None) or [])
+        if s.get("path") and os.path.exists(s["path"]) and float(s.get("volume", 1.0)) > 0.0
+    ]
+    if valid_sfx:
+        sfx_tags: list[str] = []
+        for j, s in enumerate(valid_sfx):
+            sfx_idx = inputs.count("-i")
+            inputs += ["-i", s["path"]]
+            st_ms = max(0, int(round(float(s.get("start", 0.0)) * 1000)))
+            svol = max(0.01, min(2.0, float(s.get("volume", 1.0))))
+            parts.append(
+                f"[{sfx_idx}:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={svol:.3f},adelay={st_ms}|{st_ms}[sfx_{j}]"
+            )
+            sfx_tags.append(f"[sfx_{j}]")
+        if "-an" in map_args:
+            if len(sfx_tags) == 1:
+                map_args = ["-map", "[v_out]", "-map", sfx_tags[0]]
+            else:
+                parts.append(
+                    f"{''.join(sfx_tags)}amix=inputs={len(sfx_tags)}:duration=longest:normalize=0[a_sfx_out]"
+                )
+                map_args = ["-map", "[v_out]", "-map", "[a_sfx_out]"]
+        else:
+            base_a = map_args[3]
+            parts.append(
+                f"{base_a}{''.join(sfx_tags)}amix=inputs={1 + len(sfx_tags)}:duration=first:dropout_transition=2:normalize=0[a_sfx_out]"
+            )
+            map_args = ["-map", "[v_out]", "-map", "[a_sfx_out]"]
+        log_fn(f"[AUDIO] 🔊 Đã mix {len(valid_sfx)} hiệu ứng SFX vào timeline.")
 
     fc = ";".join(parts)
 
@@ -1333,6 +1539,12 @@ def run_render(
             try:
                 import shutil as _shutil
                 _shutil.rmtree(_demucs_tmp_dir, ignore_errors=True)
+            except Exception:
+                pass
+        # Dọn file multi-clip temp
+        if _multiclip_tmp and os.path.exists(_multiclip_tmp):
+            try:
+                os.remove(_multiclip_tmp)
             except Exception:
                 pass
 

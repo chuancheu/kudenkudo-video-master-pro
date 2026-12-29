@@ -53,25 +53,25 @@ def separate_vocals(
     input_audio: str,
     output_dir: str | None = None,
     model: str = "htdemucs",
-    device: str = "cpu",
+    device: str = "auto",
     log_fn: Callable = print,
 ) -> dict[str, str]:
     """
-    Tách vocals và nhạc nền từ file audio.
-
-    Args:
-        input_audio: Đường dẫn file audio/video đầu vào (.mp3, .wav, .mp4...)
-        output_dir:  Thư mục lưu kết quả. Nếu None dùng thư mục temp.
-        model:       Model Demucs. Mặc định 'htdemucs' (nhanh, chính xác tốt).
-                     Các lựa chọn: htdemucs, htdemucs_ft, mdx_extra
-        device:      'cpu' hoặc 'cuda' (nếu có GPU)
-        log_fn:      Callback log tiến trình.
-
-    Returns:
-        Dict với keys:
-            'vocals'    — đường dẫn file vocals.wav
-            'no_vocals' — đường dẫn file nhạc nền (accompaniment) không có giọng
+    Tách vocals và nhạc nền từ file audio bằng demucs_wrapper (subprocess an toàn).
     """
+    try:
+        from demucs_wrapper import separate_vocals as _wrapper_sep
+        return _wrapper_sep(
+            input_audio=input_audio,
+            output_dir=output_dir,
+            model=model,
+            device=device,
+            two_stems="vocals",
+            log_fn=log_fn,
+        )
+    except ImportError:
+        pass
+
     if not _is_demucs_installed():
         raise RuntimeError(
             "Demucs chưa được cài. Chạy: pip install demucs\n"

@@ -33,6 +33,12 @@ từ nút bấm trên app.py) — server sẽ TỪ CHỐI nếu đang có job qu
 """
 
 import os
+
+# Tắt tải hub kernels (liger-kernels cần triton, không có trên Windows) —
+# bắt buộc đặt TRƯỚC khi import transformers/omnivoice để áp dụng cho cả
+# model chính và audio_tokenizer.
+os.environ.setdefault("USE_HUB_KERNELS", "0")
+
 import re
 import time
 import uuid
@@ -221,7 +227,8 @@ def load_model():
         _model = OmniVoice.from_pretrained(
             "k2-fsa/OmniVoice",
             device_map=device,
-            dtype=dtype
+            dtype=dtype,
+            use_kernels=False,
         )
 
         try:

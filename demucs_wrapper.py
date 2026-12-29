@@ -16,8 +16,9 @@ def separate_vocals(
     input_audio: str,
     output_dir: str = None,
     model: str = "htdemucs",
-    device: str = "cpu",
+    device: str = "auto",
     jobs: int = 1,
+    two_stems: str = "vocals",
     log_fn=print,
 ) -> dict:
     """
@@ -27,8 +28,9 @@ def separate_vocals(
         input_audio: Đường dẫn file audio/video đầu vào
         output_dir:  Thư mục đầu ra (mặc định: tmpdir)
         model:       Tên model demucs (htdemucs / htdemucs_ft / mdx_extra)
-        device:      'cpu' hoặc 'cuda'
+        device:      'auto', 'cpu' hoặc 'cuda'
         jobs:        Số luồng xử lý
+        two_stems:   'vocals' để tách nhanh 2 stems (vocals + no_vocals), hoặc '' để tách 4 stems
         log_fn:      Hàm log
 
     Returns:
@@ -39,6 +41,13 @@ def separate_vocals(
     """
     if not os.path.isfile(input_audio):
         raise FileNotFoundError(f"File không tồn tại: {input_audio}")
+
+    if device == "auto":
+        try:
+            import torch
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        except Exception:
+            device = "cpu"
 
     if output_dir is None:
         output_dir = tempfile.mkdtemp(prefix="demucs_out_")
@@ -55,8 +64,10 @@ def separate_vocals(
         "--device", device,
         "--jobs", str(jobs),
         "--out", output_dir,
-        input_audio,
     ]
+    if two_stems:
+        cmd += ["--two-stems", two_stems]
+    cmd.append(input_audio)
 
     log_fn(f"[Demucs] Chạy: {' '.join(cmd)}")
 

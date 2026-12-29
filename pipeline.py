@@ -28,6 +28,13 @@ class PipelineConfig:
     whisper_prompt: str = ""
     lang_label:    str  = "Trung Quốc (zh-CN)"
     capitalize:    bool = True
+    stt_preprocess: bool = True
+    stt_smart_split: bool = True
+    stt_max_words: int = 12
+    stt_ai_correct: bool = False
+    stt_min_silence_ms: int = 500
+    stt_speech_pad_ms: int = 200
+    stt_condition_prev: bool = False
     # Translate
     engine:         str  = "gemini"
     gemini_key:     str  = ""
@@ -62,6 +69,8 @@ class PipelineConfig:
     # Export
     keep_orig:       bool  = True
     keep_resolution: bool  = False
+    separate_vocals: bool  = False
+    demucs_model:    str   = "htdemucs"
     mix_ratio:     float = 0.4
     crf:           int   = 22
     preset:        str   = "fast"
@@ -118,15 +127,47 @@ class Pipeline:
 
         whisper_code, google_code = LANG_MAP.get(self.cfg.lang_label, ("zh", "zh-CN"))
 
+        # Step 0 (tùy chọn): Tách lời & nhạc nền bằng Demucs (1 lần dùng chung cho cả STT lẫn Render)
+        stt_source = self.cfg.video_path
+        demucs_no_vocals = ""
+        demucs_tmp_dir = None
+        if getattr(self.cfg, "separate_vocals", False):
+            self.on_log(f"[Demucs] 🎵 Đang tách giọng nói & nhạc nền gốc (model={self.cfg.demucs_model})...")
+            try:
+                import tempfile, shutil
+                from engines.demucs_engine import extract_audio_from_video, separate_vocals as _demucs_sep
+                demucs_tmp_dir = tempfile.mkdtemp(prefix="demucs_pipe_")
+                ext_wav = extract_audio_from_video(self.cfg.video_path, ffmpeg=self.cfg.ffmpeg, log_fn=self.on_log)
+                stems = _demucs_sep(ext_wav, output_dir=demucs_tmp_dir, model=self.cfg.demucs_model, log_fn=self.on_log)
+                if stems.get("vocals") and os.path.exists(stems["vocals"]):
+                    stt_source = stems["vocals"]
+                    self.on_log("[Demucs] ✔ Sẽ chạy STT trên giọng nói sạch (vocals.wav).")
+                if stems.get("no_vocals") and os.path.exists(stems["no_vocals"]):
+                    demucs_no_vocals = stems["no_vocals"]
+                    self.on_log("[Demucs] ✔ Sẽ giữ nhạc nền & SFX gốc (no_vocals.wav) khi Render.")
+            except Exception as e:
+                self.on_log(f"[Demucs] ⚠ Tách vocal thất bại ({e}) — tiếp tục dùng audio gốc.")
+
         # Step 1: STT
         self.on_step(0, self.STEPS[0])
         try:
             _, detected = run_stt(
-                video_path    = self.cfg.video_path,
+                video_path    = stt_source,
                 output_srt    = srt_raw,
                 whisper_model = self.cfg.whisper_model,
                 language      = None if whisper_code == "auto" else whisper_code,
                 initial_prompt = self.cfg.whisper_prompt.strip() or None,
+                preprocess_audio = self.cfg.stt_preprocess,
+                ffmpeg        = self.cfg.ffmpeg,
+                smart_split   = self.cfg.stt_smart_split,
+                max_words_per_line = self.cfg.stt_max_words,
+                condition_on_previous_text = self.cfg.stt_condition_prev,
+                min_silence_duration_ms = self.cfg.stt_min_silence_ms,
+                speech_pad_ms = self.cfg.stt_speech_pad_ms,
+                ai_correct    = self.cfg.stt_ai_correct,
+                ai_engine     = self.cfg.engine if self.cfg.engine in ("gemini", "deepseek") else "gemini",
+                ai_key        = self.cfg.gemini_key if self.cfg.engine != "deepseek" else self.cfg.deepseek_key,
+                ai_model      = self.cfg.gemini_model if self.cfg.engine != "deepseek" else self.cfg.deepseek_model,
                 log_fn        = self.on_log,
                 cancel_fn     = self._cancelled,
             )
@@ -230,6 +271,9 @@ class Pipeline:
             karaoke_words = karaoke_words,
             keep_orig     = self.cfg.keep_orig,
             keep_resolution = self.cfg.keep_resolution,
+            separate_vocals = (self.cfg.separate_vocals and not demucs_no_vocals),
+            demucs_model    = self.cfg.demucs_model,
+            pre_separated_bg_audio = demucs_no_vocals,
             mix_ratio     = self.cfg.mix_ratio,
             crf           = self.cfg.crf,
             preset        = self.cfg.preset,
@@ -247,6 +291,13 @@ class Pipeline:
             )
         except Exception as e:
             return self._fail(f"Render: {e}")
+        finally:
+            if demucs_tmp_dir and os.path.isdir(demucs_tmp_dir):
+                try:
+                    import shutil as _sh
+                    _sh.rmtree(demucs_tmp_dir, ignore_errors=True)
+                except Exception:
+                    pass
 
         self.on_progress(1.0)
         elapsed = time.time() - t0

@@ -17,7 +17,7 @@ Tính năng:
   - Callback on_change(clips) khi có thay đổi
 """
 from __future__ import annotations
-import re, copy, os, time
+import re, copy, os, time, subprocess, threading, array
 import tkinter as tk
 import customtkinter as ctk
 from dataclasses import dataclass
@@ -26,8 +26,8 @@ from typing import Callable
 
 # ── Layout ───────────────────────────────────────────────────────────────────
 RULER_H  = 24
-TRACK_H  = 34
-LABEL_W  = 118
+TRACK_H  = 36
+LABEL_W  = 176
 HANDLE_W = 9
 MIN_DUR  = 0.08   # giây tối thiểu của một clip
 BASE_PPS = 100.0  # pixels / giây tại zoom 100%
@@ -36,47 +36,60 @@ MAX_PPS  = 1000.0
 
 # ── Track meta ────────────────────────────────────────────────────────────────
 _TRACKS = [
-    {"id": "video",    "label": "📹  Video"},
-    {"id": "image",    "label": "🖼️  Logo / Ảnh"},
-    {"id": "audio",    "label": "🎙  Giọng đọc"},
-    {"id": "bgm",      "label": "🎼  Nhạc nền"},
-    {"id": "subtitle", "label": "📝  Phụ đề"},
+    {"id": "video",    "label": "📹 Video"},
+    {"id": "image",    "label": "🖼️ Logo / Ảnh"},
+    {"id": "audio",    "label": "🎙 Giọng"},
+    {"id": "bgm",      "label": "🎼 Nhạc"},
+    {"id": "sfx",      "label": "🔊 SFX"},
+    {"id": "subtitle", "label": "📝 Phụ đề"},
 ]
+_AUDIO_TRACKS = ("video", "audio", "bgm", "sfx")
+_WAVE_COL = {
+    "video": "#92d0ff",
+    "audio": "#dfd0ff",
+    "bgm":   "#a6f7dc",
+    "sfx":   "#f5f5f4",
+}
+_WAVE_MUTED_COL = "#575161"
 
-# ── Colors ────────────────────────────────────────────────────────────────────
-# Tông kiểu CapCut Pro: nền obsidian sâu, accent cyan teal dạ quang
-_BG        = "#101014"
-_RULER_BG  = "#15151a"
-_RULER_FG  = "#343440"
-_RULER_TXT = "#92929e"
-_TRACK_0   = "#18181f"
-_TRACK_1   = "#1d1d26"
-_BORDER    = "#2c2c36"
-_TEXT      = "#f0f0f5"
-_DIM       = "#6b6b7a"
-_SEL       = "#00e5c9"         # vibrant cyan teal — màu viền khi chọn (CapCut)
-_PLAYHEAD  = "#ffffff"         # trắng sáng
+# ── Colors (CapCut Desktop Studio Dark) ───────────────────────────────────────
+_BG        = "#121316"
+_RULER_BG  = "#0B0C0E"
+_RULER_FG  = "#343944"
+_RULER_TXT = "#8B92A5"
+_TRACK_0   = "#16181D"
+_TRACK_1   = "#1B1E24"
+_BORDER    = "#2A2E37"
+_TEXT      = "#F4F6FA"
+_DIM       = "#5E6475"
+_SEL       = "#CCCCCC"         # Xám 80% nổi bật
+_PLAYHEAD  = "#FFFFFF"         # trắng sáng
 _CLIP_RADIUS = 8              # bo góc clip kiểu thẻ CapCut
 
-# Màu phẳng bão hòa cho từng track theo chuẩn CapCut
+# Màu hài hòa tông xám 80% cho từng track trên Timeline
 _CLIP_COL = {
-    "video":    "#1e70bf",   # xanh dương đậm CapCut Video
-    "image":    "#d946ef",   # hồng tím fuchsia CapCut Image/Logo
-    "audio":    "#7c3aed",   # tím điện quang CapCut Voiceover
-    "bgm":      "#10b981",   # xanh lục bảo CapCut Nhạc nền (BGM)
-    "subtitle": "#f59e0b",   # hổ phách vàng cam CapCut Phụ đề
+    "video":    "#4B5563",   # xám slate
+    "image":    "#6B7280",   # xám trung tính
+    "audio":    "#52525B",   # xám kẽm
+    "bgm":      "#64748B",   # xám xanh nhẹ
+    "sfx":      "#78716C",   # xám ấm SFX
+    "subtitle": "#71717A",   # xám sáng
 }
 
 
 # ── Data ─────────────────────────────────────────────────────────────────────
 @dataclass
 class Clip:
-    id:    int
-    track: str    # "video" | "audio" | "bgm" | "subtitle"
-    start: float  # seconds
-    end:   float  # seconds
-    text:  str    = ""
-    label: str    = ""  # fallback display label (filename etc.)
+    id:             int
+    track:          str    # "video" | "image" | "audio" | "bgm" | "subtitle"
+    start:          float  # seconds
+    end:            float  # seconds
+    text:           str    = ""
+    label:          str    = ""  # fallback display label (filename etc.)
+    path:           str    = ""  # source file path (video/audio/bgm/image)
+    src_start:      float  = 0.0 # trim offset inside source file (seconds)
+    transition:     str    = "none"  # xfade transition into this clip
+    transition_dur: float  = 0.5     # transition duration (seconds)
 
     @property
     def duration(self) -> float:
@@ -100,7 +113,9 @@ class TimelineWidget(ctk.CTkFrame):
     def __init__(self, master, on_change: Callable | None = None,
                  on_select: Callable | None = None,
                  on_seek: Callable | None = None,
-                 on_auto_sub: Callable | None = None, **kw):
+                 on_auto_sub: Callable | None = None,
+                 on_mixer_change: Callable | None = None,
+                 ffmpeg_path: str = "ffmpeg", **kw):
         super().__init__(master, fg_color=_BG, **kw)
         self._clips:     list[Clip] = []
         self._next_id    = 0
@@ -108,6 +123,9 @@ class TimelineWidget(ctk.CTkFrame):
         self._total      = 60.0           # tổng độ dài timeline (giây)
         self._playhead   = 0.0
         self._selected:  int | None = None
+        self._selected_ids: set[int] = set()
+        self._marquee:   tuple[float, float, float, float] | None = None
+        self._marquee_add: bool = False
         self._drag:      dict | None = None
         self._history:   list        = []
         self._redo_stack: list       = []
@@ -115,6 +133,17 @@ class TimelineWidget(ctk.CTkFrame):
         self._on_select  = on_select      # callback(Clip | None) khi chọn clip
         self._on_seek    = on_seek        # callback(seconds) khi click/kéo playhead trên ruler
         self._on_auto_sub = on_auto_sub   # callback mở hộp thoại Auto Subtitle (CapCut Auto Captions)
+        self._on_mixer_change = on_mixer_change  # callback(track, volume, muted)
+        self._ffmpeg_path = ffmpeg_path or "ffmpeg"
+        self._track_waveforms: dict[str, tuple[list[float], float]] = {}  # track/path -> (peaks, dur)
+        self._wave_req_seq: dict[str, int] = {}
+        self._mixer: dict[str, dict] = {
+            "video": {"vol": 1.0,  "muted": False, "max_vol": 2.0},
+            "audio": {"vol": 1.0,  "muted": False, "max_vol": 2.0},
+            "bgm":   {"vol": 0.25, "muted": False, "max_vol": 1.0},
+            "sfx":   {"vol": 0.9,  "muted": False, "max_vol": 2.0},
+        }
+        self._mixer_drag_track: str | None = None
         self._scrubbing  = False          # đang kéo playhead trên ruler
         self._user_scroll_t = 0.0         # lần cuối người dùng tự cuộn timeline
         self._scrub_last = None
@@ -128,58 +157,67 @@ class TimelineWidget(ctk.CTkFrame):
 
     def _build_ui(self):
         # ── Toolbar ──────────────────────────────────────────────────────────
-        tb = ctk.CTkFrame(self, fg_color="#0a0a0b", height=34, corner_radius=0)
+        tb = ctk.CTkFrame(self, fg_color="#100e12", height=38, corner_radius=0)
         self._tb = tb
         tb.pack(fill="x")
         tb.pack_propagate(False)
 
         ctk.CTkLabel(tb, text="  🎬  Timeline",
-                     font=("Arial", 12, "bold"), text_color="#e8e8ec").pack(side="left")
+                     font=("Segoe UI", 12, "bold"), text_color="#f5f2f7").pack(side="left", padx=(0, 8))
 
-        btn_kw = dict(height=24, fg_color="#1c1c1f", hover_color="#2a2a2e",
-                      text_color="#c8c8cd", corner_radius=8)
+        btn_kw = dict(height=26, fg_color="#201c26", hover_color="#2d2735",
+                      text_color="#d8d1de", corner_radius=7, font=("Segoe UI", 11))
 
+        # Nhóm 1: Điều khiển / chỉnh sửa
         for txt, cmd, w in [
-            ("⏮ Đầu",        self._go_start,        62),
-            ("✂ Tách",        self._split_selected,  66),
-            ("➕ Thêm Text",   self._add_text_dialog, 96),
-            ("🎙️ Auto Sub",   self._trigger_auto_sub, 96),
-            ("⟲ Undo",        self._undo,            70),
-            ("⟳ Redo",        self._redo,            70),
-            ("🗑 Xóa",        self._delete_selected, 64),
+            ("⏮ Đầu",   self._go_start,        64),
+            ("✂ Tách",   self._split_selected,  64),
+            ("✨ Chuyển cảnh", self._open_selected_transition, 102),
+            ("⟲ Undo",   self._undo,            68),
+            ("⟳ Redo",   self._redo,            68),
+            ("🗑 Xóa",   self._delete_selected, 64),
         ]:
-            btn = ctk.CTkButton(tb, text=txt, width=w, command=cmd, **btn_kw)
-            if txt == "➕ Thêm Text":
-                btn.configure(fg_color="#182c28", hover_color="#224843", text_color=_SEL,
-                              border_width=1, border_color="#1d5c54")
-            elif txt == "🎙️ Auto Sub":
-                btn.configure(fg_color="#0e3f3a", hover_color="#18635c", text_color=_SEL,
-                              border_width=1, border_color="#1a6b60")
-            btn.pack(side="left", padx=3, pady=5)
+            ctk.CTkButton(tb, text=txt, width=w, command=cmd, **btn_kw).pack(
+                side="left", padx=2, pady=6)
 
-        ctk.CTkFrame(tb, width=1, fg_color="#2a2a2e", height=20).pack(
-            side="left", padx=8, fill="y", pady=7)
+        ctk.CTkFrame(tb, width=1, fg_color="#322c39").pack(
+            side="left", padx=8, fill="y", pady=8)
 
-        for txt, cmd, w in [
-            ("Export SRT", self._export_srt_dialog, 104),
+        # Nhóm 2: Tạo phụ đề / text (tông xám 80%)
+        for txt, cmd, w, fg, hfg in [
+            ("＋ Thêm Text", self._add_text_dialog, 96, "#2C2F36", "#3A3E47"),
+            ("🎙 Auto Sub",  self._trigger_auto_sub, 92, "#2C2F36", "#3A3E47"),
         ]:
-            ctk.CTkButton(tb, text=txt, width=w, command=cmd,
-                          fg_color="#0e3f3a", hover_color="#125a52",
-                          text_color=_SEL, corner_radius=8, height=24,
-                          border_width=1, border_color="#1a6b60"
-                          ).pack(side="left", padx=3, pady=5)
+            ctk.CTkButton(tb, text=txt, width=w, command=cmd, height=26,
+                          fg_color=fg, hover_color=hfg, text_color=_SEL,
+                          border_width=1, border_color="#4A4E58",
+                          corner_radius=7, font=("Segoe UI", 11, "bold")
+                          ).pack(side="left", padx=2, pady=6)
+
+        ctk.CTkFrame(tb, width=1, fg_color="#322c39").pack(
+            side="left", padx=8, fill="y", pady=8)
+
+        # Nhóm 3: Xuất / Lưu SRT (coral pink Kudo)
+        ctk.CTkButton(tb, text="Export SRT", width=88, command=self._export_srt_dialog,
+                      fg_color="#3a2128", hover_color="#4f2d37",
+                      text_color="#F799A4", corner_radius=7, height=26,
+                      border_width=1, border_color="#7a3e4d",
+                      font=("Segoe UI", 11, "bold")
+                      ).pack(side="left", padx=2, pady=6)
 
         # Zoom (right side)
-        ctk.CTkButton(tb, text="⊡ Fit", width=52, command=self._fit_zoom,
-                      **btn_kw).pack(side="right", padx=4, pady=5)
+        ctk.CTkButton(tb, text="⊡ Fit", width=54, command=self._fit_zoom,
+                      **btn_kw).pack(side="right", padx=(2, 8), pady=6)
         ctk.CTkButton(tb, text="＋", width=30, command=lambda: self._zoom_by(1.4),
-                      **btn_kw).pack(side="right", padx=2, pady=5)
+                      **btn_kw).pack(side="right", padx=2, pady=6)
         self._zoom_var = tk.StringVar(value="100%")
-        ctk.CTkLabel(tb, textvariable=self._zoom_var, width=52,
-                     text_color="#8b8b93", font=("Consolas", 10)
+        ctk.CTkLabel(tb, textvariable=self._zoom_var, width=48,
+                     text_color="#92929e", font=("Consolas", 10)
                      ).pack(side="right", padx=2)
         ctk.CTkButton(tb, text="－", width=30, command=lambda: self._zoom_by(1/1.4),
-                      **btn_kw).pack(side="right", padx=2, pady=5)
+                      **btn_kw).pack(side="right", padx=2, pady=6)
+
+        ctk.CTkFrame(self, height=1, fg_color=_BORDER, corner_radius=0).pack(fill="x")
 
         # ── Body: labels | canvas ─────────────────────────────────────────────
         body = tk.Frame(self, bg=_BG)
@@ -189,6 +227,12 @@ class TimelineWidget(ctk.CTkFrame):
         self._lbl_cv = tk.Canvas(body, width=LABEL_W, bg=_RULER_BG,
                                   highlightthickness=0)
         self._lbl_cv.pack(side="left", fill="y")
+        self._lbl_cv.bind("<ButtonPress-1>",   self._on_lbl_press)
+        self._lbl_cv.bind("<B1-Motion>",       self._on_lbl_drag)
+        self._lbl_cv.bind("<ButtonRelease-1>", self._on_lbl_release)
+
+        # Vạch ngăn rõ giữa cột tên track và vùng timeline
+        tk.Frame(body, width=1, bg=_BORDER).pack(side="left", fill="y")
 
         # Main timeline canvas
         right = tk.Frame(body, bg=_BG)
@@ -196,12 +240,17 @@ class TimelineWidget(ctk.CTkFrame):
 
         self._cv   = tk.Canvas(right, bg=_TRACK_0, highlightthickness=0,
                                 cursor="arrow",
-                                height=RULER_H + len(_TRACKS) * TRACK_H + 6)
-        self._hbar = tk.Scrollbar(right, orient="horizontal",
-                                   command=self._on_hscroll,
-                                   bg="#252525", troughcolor="#1a1a1a")
+                                height=RULER_H + len(_TRACKS) * TRACK_H + 4)
+        self._hbar = ctk.CTkScrollbar(
+            right, orientation="horizontal",
+            command=self._on_hscroll,
+            height=12, corner_radius=6,
+            fg_color="#121216",
+            button_color="#343442",
+            button_hover_color=_SEL,
+        )
         self._cv.configure(xscrollcommand=self._on_xscroll)
-        self._hbar.pack(side="bottom", fill="x")
+        self._hbar.pack(side="bottom", fill="x", padx=2, pady=(2, 2))
         self._cv.pack(fill="both", expand=True)
 
         # ── Bind events ───────────────────────────────────────────────────────
@@ -211,6 +260,11 @@ class TimelineWidget(ctk.CTkFrame):
         self._cv.bind("<ButtonRelease-1>", self._on_release)
         self._cv.bind("<Double-Button-1>", self._on_dbl)
         self._cv.bind("<MouseWheel>",      self._on_wheel)
+        self._cv.bind("<ButtonPress-2>",   lambda e: setattr(self, "_pan", dict(x=e.x, left=self._cv.canvasx(0))))
+        self._cv.bind("<B2-Motion>",       self._on_drag)
+        self._cv.bind("<ButtonRelease-2>", lambda e: setattr(self, "_pan", None))
+        self._cv.bind("<Delete>",          lambda e: self._delete_selected())
+        self._cv.bind("<Control-a>",       self._select_all)
         self._cv.bind("<Button-4>",        lambda e: (setattr(self, "_user_scroll_t", time.time()), self._cv.xview_scroll(-1, "units")))
         self._cv.bind("<Button-5>",        lambda e: (setattr(self, "_user_scroll_t", time.time()), self._cv.xview_scroll(1,  "units")))
 
@@ -227,26 +281,119 @@ class TimelineWidget(ctk.CTkFrame):
         self._fit_zoom()
         self._redraw()
 
-    def set_video(self, label: str, duration: float) -> None:
+    def set_ffmpeg_path(self, path: str) -> None:
+        self._ffmpeg_path = path or "ffmpeg"
+
+    def set_track_mixer(self, track: str, volume: float | None = None,
+                        muted: bool | None = None, notify: bool = False) -> None:
+        """Cập nhật âm lượng / mute cho track âm thanh (video, audio, bgm)."""
+        m = self._mixer.get(track)
+        if m is None:
+            return
+        if volume is not None:
+            m["vol"] = max(0.0, min(m["max_vol"], float(volume)))
+        if muted is not None:
+            m["muted"] = bool(muted)
+        self._redraw()
+        if notify and self._on_mixer_change:
+            self._on_mixer_change(track, m["vol"], m["muted"])
+
+    def get_track_mixer(self, track: str) -> tuple[float, bool]:
+        m = self._mixer.get(track)
+        if m is None:
+            return 1.0, False
+        return float(m["vol"]), bool(m["muted"])
+
+    def _load_waveform_async(self, track: str, path: str | None, duration: float) -> None:
+        key = path if path else track
+        seq = self._wave_req_seq.get(key, 0) + 1
+        self._wave_req_seq[key] = seq
+        if key in self._track_waveforms:
+            return
+        if not path or not os.path.isfile(path):
+            return
+
+        def _worker():
+            peaks = _extract_waveform_peaks(self._ffmpeg_path, path, num_bins=600)
+            if not peaks:
+                return
+            def _apply():
+                if self._wave_req_seq.get(key) != seq:
+                    return
+                self._track_waveforms[key] = (peaks, max(float(duration), 0.1))
+                self._redraw()
+            try:
+                self.after(0, _apply)
+            except Exception:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def set_video(self, label: str, duration: float, path: str | None = None) -> None:
         self._clips = [c for c in self._clips if c.track != "video"]
-        self._new_clip("video", 0.0, duration, label=label)
+        self._new_clip("video", 0.0, duration, label=label, path=path or "")
         self._total = max(self._total, duration + 3.0)
+        self._load_waveform_async("video", path, duration)
         self._fit_zoom()
 
-    def set_audio(self, label: str, duration: float) -> None:
+    def add_video_clip(self, label: str, duration: float, path: str = "",
+                       transition: str = "fade", transition_dur: float = 0.5) -> Clip:
+        """Thêm một clip video / B-roll nối tiếp vào track Video."""
+        self._push()
+        v_clips = self.get_video_clips()
+        start_t = v_clips[-1].end if v_clips else 0.0
+        trans = transition if v_clips else "none"
+        c = self._new_clip("video", start_t, start_t + max(duration, MIN_DUR),
+                           label=label, path=path, transition=trans,
+                           transition_dur=transition_dur)
+        self._total = max(self._total, c.end + 3.0)
+        self._load_waveform_async("video", path, duration)
+        self._selected = c.id
+        self._redraw()
+        if self._on_change:
+            self._on_change(self._clips)
+        return c
+
+    def get_video_clips(self) -> list[Clip]:
+        return sorted((c for c in self._clips if c.track == "video"),
+                      key=lambda c: c.start)
+
+    def add_sfx_clip(self, label: str, duration: float, path: str,
+                     start: float | None = None) -> Clip:
+        """Chèn hiệu ứng âm thanh (SFX) tại playhead hoặc mốc `start`."""
+        self._push()
+        st = self._playhead if start is None else max(0.0, float(start))
+        dur = max(float(duration), MIN_DUR)
+        c = self._new_clip("sfx", st, st + dur, label=label, path=path)
+        self._total = max(self._total, c.end + 3.0)
+        self._load_waveform_async("sfx", path, dur)
+        self._selected = c.id
+        self._selected_ids = {c.id}
+        self._redraw()
+        if self._on_change:
+            self._on_change(self._clips)
+        return c
+
+    def get_sfx_clips(self) -> list[Clip]:
+        return sorted((c for c in self._clips if c.track == "sfx"),
+                      key=lambda c: c.start)
+
+    def set_audio(self, label: str, duration: float, path: str | None = None) -> None:
         self._clips = [c for c in self._clips if c.track != "audio"]
-        self._new_clip("audio", 0.0, duration, label=label)
+        self._new_clip("audio", 0.0, duration, label=label, path=path or "")
         self._total = max(self._total, duration + 3.0)
+        self._load_waveform_async("audio", path, duration)
         if any(c.track in ("video", "subtitle") for c in self._clips):
             self._redraw()          # đã có video/phụ đề: giữ zoom, audio dài thì cuộn tiếp
         else:
             self._fit_zoom()
 
-    def set_bgm(self, label: str, duration: float) -> None:
+    def set_bgm(self, label: str, duration: float, path: str | None = None) -> None:
         """Nạp nhạc nền (BGM) vào track 3 trên Timeline kiểu CapCut."""
         self._clips = [c for c in self._clips if c.track != "bgm"]
-        self._new_clip("bgm", 0.0, duration, label=label)
+        self._new_clip("bgm", 0.0, duration, label=label, path=path or "")
         self._total = max(self._total, duration + 3.0)
+        self._load_waveform_async("bgm", path, duration)
         if any(c.track in ("video", "subtitle") for c in self._clips):
             self._redraw()
         else:
@@ -270,8 +417,11 @@ class TimelineWidget(ctk.CTkFrame):
         """Xóa toàn bộ clip của một track cụ thể (video, audio, bgm, image, subtitle)."""
         self._push()
         self._clips = [c for c in self._clips if c.track != track]
-        if self._selected is not None and not any(c.id == self._selected for c in self._clips):
-            self._selected = None
+        self._track_waveforms.pop(track, None)
+        valid_ids = {c.id for c in self._clips}
+        self._selected_ids &= valid_ids
+        if self._selected is not None and self._selected not in valid_ids:
+            self._selected = next(iter(self._selected_ids), None)
         rem_end = self._content_end()
         self._total = max(60.0, rem_end + 3.0) if rem_end > 0 else 60.0
         self._redraw()
@@ -295,11 +445,12 @@ class TimelineWidget(ctk.CTkFrame):
 
     def add_toolbar_button(self, text: str, command, width: int = 110, **kw) -> "ctk.CTkButton":
         """Thêm nút vào thanh công cụ (bên trái, sau Export SRT)."""
-        opts = dict(height=24, corner_radius=8, fg_color="#14532d", hover_color="#1a7a42",
-                    text_color="#d1fae5")
+        opts = dict(height=26, corner_radius=7, fg_color="#123a29", hover_color="#19523a",
+                    text_color="#86efac", border_width=1, border_color="#1f6647",
+                    font=("Segoe UI", 11, "bold"))
         opts.update(kw)
         b = ctk.CTkButton(self._tb, text=text, width=width, command=command, **opts)
-        b.pack(side="left", padx=3, pady=5)
+        b.pack(side="left", padx=2, pady=6)
         return b
 
     def set_playhead(self, seconds: float) -> None:
@@ -317,6 +468,7 @@ class TimelineWidget(ctk.CTkFrame):
         self._playhead = max(0.0, seconds)
         self._cv.delete("playhead")
         self._draw_playhead(self._total_h())
+        self._update_playhead_label()
         # Chỉ tự cuộn theo khi video đang phát và playhead chạy ra mép PHẢI khung nhìn;
         # nếu người dùng vừa tự cuộn (<3s) thì để yên — trước đây chỗ này giật view về
         # playhead liên tục nên không thể kéo timeline về phía trước (về đầu) khi đang phát.
@@ -330,7 +482,9 @@ class TimelineWidget(ctk.CTkFrame):
     def clear(self) -> None:
         self._push()
         self._clips.clear()
+        self._track_waveforms.clear()
         self._selected = None
+        self._selected_ids.clear()
         self._total = 60.0
         self._playhead = 0.0
         self._redraw()
@@ -340,10 +494,14 @@ class TimelineWidget(ctk.CTkFrame):
     # ─────────────────────────────────────────────── CLIP INTERNALS ──────────
 
     def _new_clip(self, track: str, start: float, end: float,
-                  text: str = "", label: str = "") -> Clip:
+                  text: str = "", label: str = "", path: str = "",
+                  src_start: float = 0.0, transition: str = "none",
+                  transition_dur: float = 0.5) -> Clip:
         c = Clip(id=self._next_id, track=track,
                  start=round(start, 3), end=round(end, 3),
-                 text=text, label=label or text)
+                 text=text, label=label or text, path=path,
+                 src_start=round(src_start, 3), transition=transition,
+                 transition_dur=round(transition_dur, 2))
         self._next_id += 1
         self._clips.append(c)
         return c
@@ -363,6 +521,7 @@ class TimelineWidget(ctk.CTkFrame):
         self._redo_stack.append(copy.deepcopy(self._clips))
         self._clips    = self._history.pop()
         self._selected = None
+        self._selected_ids.clear()
         self._redraw()
         if self._on_change:
             self._on_change(self._clips)
@@ -373,16 +532,27 @@ class TimelineWidget(ctk.CTkFrame):
         self._history.append(copy.deepcopy(self._clips))
         self._clips    = self._redo_stack.pop()
         self._selected = None
+        self._selected_ids.clear()
         self._redraw()
         if self._on_change:
             self._on_change(self._clips)
 
+    def _select_all(self, _e=None):
+        self._selected_ids = {c.id for c in self._clips}
+        self._selected = self._clips[0].id if self._clips else None
+        self._redraw()
+        return "break"
+
     def _delete_selected(self):
-        if self._selected is None:
+        targets = set(self._selected_ids)
+        if self._selected is not None:
+            targets.add(self._selected)
+        if not targets:
             return
         self._push()
-        self._clips    = [c for c in self._clips if c.id != self._selected]
+        self._clips    = [c for c in self._clips if c.id not in targets]
         self._selected = None
+        self._selected_ids.clear()
         self._redraw()
         if self._on_change:
             self._on_change(self._clips)
@@ -392,15 +562,21 @@ class TimelineWidget(ctk.CTkFrame):
         if self._selected is None:
             return
         clip = self._by_id(self._selected)
-        if not clip or clip.track not in ("subtitle", "image"):
+        if not clip or clip.track not in ("subtitle", "image", "video"):
             return
         t = self._playhead
         if clip.start + 0.15 < t < clip.end - 0.15:
             self._push()
             old_end = clip.end
             clip.end = round(t, 3)
+            new_src_start = clip.src_start + (t - clip.start) if clip.track == "video" else 0.0
             # Clip mới từ playhead tới end cũ
-            new_c = self._new_clip(clip.track, round(t, 3), old_end, text=clip.text, label=clip.label)
+            new_c = self._new_clip(
+                clip.track, round(t, 3), old_end,
+                text=clip.text, label=clip.label, path=clip.path,
+                src_start=new_src_start, transition="none",
+                transition_dur=clip.transition_dur,
+            )
             self._selected = new_c.id
             self._redraw()
             if self._on_change:
@@ -473,6 +649,7 @@ class TimelineWidget(ctk.CTkFrame):
     # ─────────────────────────────────────────────────────── EVENTS ──────────
 
     def _on_press(self, e):
+        self._cv.focus_set()
         cx, cy = self._cx(e.x), e.y
         if cy < RULER_H:
             self._scrubbing = True
@@ -483,22 +660,51 @@ class TimelineWidget(ctk.CTkFrame):
                 self._on_seek(t)
             self._fire_select_at_playhead()
             return
+        ctrl = bool(e.state & 0x0004)
         cid, mode = self._hit(cx, cy)
         if cid is None:
-            # Bấm vào nền trống: bỏ chọn + (nếu kéo) cuộn ngang timeline như kéo tay
-            self._pan = dict(x=e.x, left=self._cv.canvasx(0))
-            if self._selected is not None:
+            # Kéo trên nền trống: vẽ khung chọn nhiều clip (Marquee Select);
+            # giữ Ctrl để cộng thêm vào vùng chọn hiện tại.
+            self._marquee = (cx, cy, cx, cy)
+            self._marquee_add = ctrl
+            if not ctrl:
                 self._selected = None
+                self._selected_ids.clear()
                 if self._on_select:
                     self._on_select(None)
-                self._redraw()
+            self._redraw()
             return
+
+        if ctrl:
+            if cid in self._selected_ids:
+                self._selected_ids.discard(cid)
+                self._selected = next(iter(self._selected_ids), None)
+            else:
+                self._selected_ids.add(cid)
+                self._selected = cid
+            clip = self._by_id(self._selected) if self._selected is not None else None
+            if self._on_select:
+                self._on_select(clip)
+            self._redraw()
+            return
+
+        if cid not in self._selected_ids:
+            self._selected_ids = {cid}
         self._selected = cid
         clip = self._by_id(cid)
         if self._on_select:
             self._on_select(clip)
+
+        group_orig = {}
+        if mode == "move" and len(self._selected_ids) > 1:
+            for gc in self._clips:
+                if gc.id in self._selected_ids:
+                    group_orig[gc.id] = (gc.start, gc.end)
+
         self._drag = dict(cid=cid, mode=mode, start_cx=cx,
-                          orig_s=clip.start, orig_e=clip.end)
+                          orig_s=clip.start, orig_e=clip.end,
+                          orig_src=clip.src_start,
+                          group_orig=group_orig)
         cursors = {"left": "sb_h_double_arrow",
                    "right": "sb_h_double_arrow", "move": "fleur"}
         self._cv.configure(cursor=cursors.get(mode, "arrow"))
@@ -520,6 +726,26 @@ class TimelineWidget(ctk.CTkFrame):
             new_left = self._pan["left"] - (e.x - self._pan["x"])
             self._cv.xview_moveto(max(0.0, new_left) / max(1, self._total_w()))
             return
+        if self._marquee is not None:
+            x0, y0, _, _ = self._marquee
+            x1, y1 = self._cx(e.x), e.y
+            self._marquee = (x0, y0, x1, y1)
+            mx0, mx1 = min(x0, x1), max(x0, x1)
+            my0, my1 = min(y0, y1), max(y0, y1)
+            hits = set()
+            for c in self._clips:
+                ty0 = self._track_y(c.track) + 3
+                ty1 = ty0 + TRACK_H - 6
+                cx0, cx1 = self._s2x(c.start), self._s2x(c.end)
+                if cx1 >= mx0 and cx0 <= mx1 and ty1 >= my0 and ty0 <= my1:
+                    hits.add(c.id)
+            if not self._marquee_add:
+                self._selected_ids = hits
+            else:
+                self._selected_ids |= hits
+            self._selected = next(iter(self._selected_ids), None)
+            self._redraw()
+            return
         if self._scrubbing:
             t = max(0.0, self._x2s(self._cx(e.x)))
             self.move_playhead(t, follow=False)
@@ -538,12 +764,24 @@ class TimelineWidget(ctk.CTkFrame):
         mode    = self._drag["mode"]
 
         if mode == "move":
-            dur        = oe - os_
-            ns         = max(0.0, os_ + ds)
-            clip.start = round(ns, 3)
-            clip.end   = round(ns + dur, 3)
+            group_orig = self._drag.get("group_orig") or {}
+            if len(group_orig) > 1:
+                min_s = min(s for s, _ in group_orig.values())
+                eff_ds = max(-min_s, ds)
+                for gc in self._clips:
+                    if gc.id in group_orig:
+                        gs, ge = group_orig[gc.id]
+                        gc.start = round(gs + eff_ds, 3)
+                        gc.end   = round(ge + eff_ds, 3)
+            else:
+                dur        = oe - os_
+                ns         = max(0.0, os_ + ds)
+                clip.start = round(ns, 3)
+                clip.end   = round(ns + dur, 3)
         elif mode == "left":
             clip.start = round(max(0.0, min(os_ + ds, oe - MIN_DUR)), 3)
+            if clip.track == "video":
+                clip.src_start = round(max(0.0, self._drag["orig_src"] + (clip.start - os_)), 3)
         elif mode == "right":
             ne = max(os_ + MIN_DUR, oe + ds)
             clip.end = round(ne, 3)
@@ -555,6 +793,14 @@ class TimelineWidget(ctk.CTkFrame):
     def _on_release(self, e):
         if self._pan is not None:
             self._pan = None
+            return
+        if self._marquee is not None:
+            self._marquee = None
+            self._marquee_add = False
+            if self._on_select:
+                clip = self._by_id(self._selected) if self._selected is not None else None
+                self._on_select(clip)
+            self._redraw()
             return
         if self._scrubbing:
             t = max(0.0, self._x2s(self._cx(e.x)))
@@ -583,6 +829,24 @@ class TimelineWidget(ctk.CTkFrame):
         clip = self._by_id(cid)
         if clip and clip.track == "subtitle":
             self._edit_dialog(clip)
+        elif clip and clip.track == "video":
+            self._video_transition_dialog(clip)
+
+    def _open_selected_transition(self):
+        if self._selected is not None:
+            clip = self._by_id(self._selected)
+            if clip and clip.track == "video":
+                self._video_transition_dialog(clip)
+                return
+        v_clips = self.get_video_clips()
+        if len(v_clips) >= 2:
+            self._video_transition_dialog(v_clips[1])
+        else:
+            tk.messagebox.showinfo(
+                "Chuyển cảnh",
+                "Hãy chọn một clip Video (hoặc thêm/tách ít nhất 2 clip Video) để cài hiệu ứng chuyển cảnh (xfade).",
+                parent=self,
+            )
 
     def _on_wheel(self, e):
         self._user_scroll_t = time.time()
@@ -776,6 +1040,77 @@ class TimelineWidget(ctk.CTkFrame):
         dlg.bind("<Return>",  lambda e: _save())
         dlg.bind("<Escape>",  lambda e: dlg.destroy())
 
+    _XFADE_OPTIONS = [
+        ("none",       "Không (Cắt thẳng / Hard Cut)"),
+        ("fade",       "Fade (Mờ dần)"),
+        ("dissolve",   "Dissolve (Hòa tan)"),
+        ("slideleft",  "Slide Left (Trượt trái)"),
+        ("slideright", "Slide Right (Trượt phải)"),
+        ("slideup",    "Slide Up (Trượt lên)"),
+        ("wipeleft",   "Wipe Left (Quét trái)"),
+        ("smoothleft", "Smooth Left (Lướt mượt)"),
+        ("circleopen", "Circle Open (Mở tròn)"),
+        ("radial",     "Radial (Xoay tròn)"),
+    ]
+
+    def _video_transition_dialog(self, clip: Clip):
+        dlg = tk.Toplevel(self)
+        dlg.title("Clip Video & Chuyển cảnh (xfade)")
+        dlg.configure(bg=_BG)
+        dlg.geometry("440x240")
+        dlg.resizable(False, False)
+        dlg.grab_set()
+
+        tk.Label(dlg, text=f"  🎬  {clip.label or 'Video Clip'}  ({_ts_short(clip.start)} → {_ts_short(clip.end)})",
+                 bg=_RULER_BG, fg=_TEXT, font=("Segoe UI", 10, "bold"), anchor="w",
+                 height=2).pack(fill="x")
+
+        body = tk.Frame(dlg, bg=_BG)
+        body.pack(fill="both", expand=True, padx=16, pady=12)
+
+        tk.Label(body, text="Hiệu ứng chuyển cảnh vào clip này:", bg=_BG, fg=_TEXT,
+                 font=("Segoe UI", 10)).pack(anchor="w", pady=(0, 6))
+
+        label_to_id = {lbl: tid for tid, lbl in self._XFADE_OPTIONS}
+        id_to_label = {tid: lbl for tid, lbl in self._XFADE_OPTIONS}
+        trans_var = tk.StringVar(value=id_to_label.get(clip.transition, self._XFADE_OPTIONS[0][1]))
+        opt_menu = ctk.CTkOptionMenu(body, values=[lbl for _, lbl in self._XFADE_OPTIONS],
+                                     variable=trans_var, width=380, height=30,
+                                     fg_color="#201c26", button_color="#322c39")
+        opt_menu.pack(anchor="w", pady=(0, 12))
+
+        dur_row = tk.Frame(body, bg=_BG)
+        dur_row.pack(fill="x")
+        tk.Label(dur_row, text="Thời lượng chuyển cảnh (giây):", bg=_BG, fg=_TEXT,
+                 font=("Segoe UI", 10)).pack(side="left")
+        dur_var = tk.StringVar(value=f"{clip.transition_dur:.1f}")
+        ctk.CTkOptionMenu(dur_row, values=["0.2", "0.3", "0.5", "0.8", "1.0", "1.5"],
+                          variable=dur_var, width=90, height=28,
+                          fg_color="#201c26", button_color="#322c39").pack(side="left", padx=10)
+
+        def _save():
+            self._push()
+            clip.transition = label_to_id.get(trans_var.get(), "none")
+            try:
+                clip.transition_dur = max(0.1, min(2.0, float(dur_var.get())))
+            except Exception:
+                clip.transition_dur = 0.5
+            self._redraw()
+            if self._on_change:
+                self._on_change(self._clips)
+            dlg.destroy()
+
+        bf = tk.Frame(dlg, bg=_BG)
+        bf.pack(fill="x", padx=16, pady=(0, 12))
+        tk.Button(bf, text="✓  Áp dụng", command=_save,
+                  bg="#0e3f3a", fg=_SEL, font=("Arial", 10, "bold"),
+                  relief="flat", padx=16, pady=5).pack(side="right", padx=4)
+        tk.Button(bf, text="✗  Hủy", command=dlg.destroy,
+                  bg="#2a2a2e", fg=_TEXT, font=("Arial", 10),
+                  relief="flat", padx=16, pady=5).pack(side="right")
+        dlg.bind("<Return>", lambda e: _save())
+        dlg.bind("<Escape>", lambda e: dlg.destroy())
+
     # ──────────────────────────────────────────────── EXPORT DIALOG ──────────
 
     def _export_srt_dialog(self):
@@ -847,11 +1182,11 @@ class TimelineWidget(ctk.CTkFrame):
             t = i * minor
             x = self._s2x(t)
             is_major = (i % ratio == 0)
-            tick_h = 14 if is_major else 6
-            col = "#777" if is_major else _RULER_FG
+            tick_h = 11 if is_major else 5
+            col = "#6e6e7d" if is_major else _RULER_FG
             cv.create_line(x, RULER_H - tick_h, x, RULER_H, fill=col, width=1)
             if is_major:
-                cv.create_text(x + 4, RULER_H // 2, anchor="w",
+                cv.create_text(x + 5, RULER_H - 9, anchor="w",
                                text=_ts_label(t, major), fill=_RULER_TXT,
                                font=("Consolas", 8))
             i += 1
@@ -894,12 +1229,21 @@ class TimelineWidget(ctk.CTkFrame):
                 continue
 
             body_col = _CLIP_COL.get(clip.track, "#3a3a3f")
-            is_sel   = clip.id == self._selected
+            mixer = self._mixer.get(clip.track)
+            is_muted = bool(mixer and mixer["muted"])
+            if is_muted:
+                body_col = "#2b2833"
+            is_sel   = (clip.id in self._selected_ids) or (clip.id == self._selected)
             brd_col  = _SEL if is_sel else "#000000"
             brd_w    = 2   if is_sel else 1
 
             self._round_rect(x1, y1, x2, y2, _CLIP_RADIUS,
                               fill=body_col, outline=brd_col, width=brd_w)
+
+            # Vẽ waveform âm thanh cho video / audio / bgm
+            w_key = clip.path if (clip.path and clip.path in self._track_waveforms) else clip.track
+            if clip.track in _AUDIO_TRACKS and w_key in self._track_waveforms:
+                self._draw_waveform_bars(clip, w_key, x1, x2, x1r, x2r, y1, y2, mixer)
 
             # Resize handles (chỉ ở đầu mút THẬT của clip, không vẽ ở chỗ bị cắt)
             if x2r - x1r > HANDLE_W * 3:
@@ -921,11 +1265,15 @@ class TimelineWidget(ctk.CTkFrame):
             lx = max(x1r, left_view) + pad
             avail = min(x2, x2r) - lx - 8
             if avail > 12:
-                label = clip.text or clip.label or clip.track
+                label = " ".join((clip.text or clip.label or clip.track).split())
+                if clip.track == "video" and clip.transition and clip.transition != "none":
+                    label = f"⚡ {clip.transition} {clip.transition_dur:.1f}s · {label}"
+                max_ch = max(1, int(avail / 6.5))
+                if len(label) > max_ch:
+                    label = label[:max(1, max_ch - 1)] + "…"
                 cv.create_text(lx, (y1 + y2) // 2 + 1,
                                text=label, fill="#ffffff",
-                               font=("Arial", 9, "bold"), anchor="w",
-                               width=int(min(avail, 600)))
+                               font=("Arial", 9, "bold"), anchor="w")
             if right_cut and clip.end > self._scroll_end() - 3:
                 cv.create_text(x2 - 6, (y1 + y2) // 2, text=f"→ {_ts_short(clip.end)}",
                                anchor="e", fill="#ffffff", font=("Consolas", 8, "bold"))
@@ -934,6 +1282,13 @@ class TimelineWidget(ctk.CTkFrame):
                 ts = f"{_ts_short(clip.start)} – {_ts_short(clip.end)}"
                 cv.create_text(x1 + 4, y1 - 1, text=ts, anchor="sw",
                                fill=_SEL, font=("Consolas", 7))
+
+        if self._marquee is not None:
+            x0, y0, x1, y1 = self._marquee
+            cv.create_rectangle(
+                min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1),
+                outline=_SEL, dash=(4, 3), width=1, fill="",
+            )
 
     # ── Playhead ──────────────────────────────────────────────────────────────
     def _draw_playhead(self, th: int):
@@ -944,10 +1299,16 @@ class TimelineWidget(ctk.CTkFrame):
             return
         cv.create_line(x, 0, x, th, fill=_SEL, width=3, tags="playhead")          # glow teal mỏng
         cv.create_line(x, 0, x, th, fill=_PLAYHEAD, width=1, tags="playhead")     # lõi trắng sắc nét
-        cv.create_polygon(x - 7, 0, x + 7, 0, x, 15,
+        cv.create_polygon(x - 5, 0, x + 5, 0, x, 8,
                           fill=_PLAYHEAD, outline=_SEL, tags="playhead")
-        cv.create_text(x + 4, 14, text=_ts_short(self._playhead),
-                       fill=_PLAYHEAD, font=("Consolas", 7), anchor="w", tags="playhead")
+
+    def _update_playhead_label(self):
+        lc = self._lbl_cv
+        lc.delete("ph_time")
+        lc.create_text(LABEL_W // 2, RULER_H // 2,
+                       text=_ts_short(self._playhead),
+                       fill=_SEL, font=("Consolas", 9, "bold"),
+                       tags="ph_time")
 
     # ── Label column ──────────────────────────────────────────────────────────
     def _draw_labels(self):
@@ -955,19 +1316,182 @@ class TimelineWidget(ctk.CTkFrame):
         lc.delete("all")
         lc.configure(height=self._total_h())
 
-        # Ruler area
+        # Ruler area — hiển thị timecode playhead trực tiếp (không đè lên 00:00 trên ruler)
         lc.create_rectangle(0, 0, LABEL_W, RULER_H, fill=_RULER_BG, outline="")
-        lc.create_text(LABEL_W // 2, RULER_H // 2, text="00:00",
-                       fill=_DIM, font=("Consolas", 8))
+        lc.create_line(0, RULER_H, LABEL_W, RULER_H, fill=_BORDER, width=1)
+        self._update_playhead_label()
 
         for i, t in enumerate(_TRACKS):
             y0 = RULER_H + i * TRACK_H
             y1 = y0 + TRACK_H
+            my = (y0 + y1) // 2
             bg = _TRACK_0 if i % 2 == 0 else _TRACK_1
-            lc.create_rectangle(0, y0, LABEL_W, y1, fill=bg, outline=_BORDER)
-            lc.create_text(LABEL_W // 2, (y0 + y1) // 2,
+            dot_col = _CLIP_COL.get(t["id"], _SEL)
+            lc.create_rectangle(0, y0, LABEL_W, y1, fill=bg, outline="")
+            lc.create_line(0, y1, LABEL_W, y1, fill=_BORDER, width=1)
+            # Chấm màu nhận diện từng track (giống CapCut)
+            lc.create_oval(8, my - 4, 16, my + 4, fill=dot_col, outline="")
+            lc.create_text(22, my,
                            text=t["label"], fill=_TEXT,
-                           font=("Arial", 10, "bold"))
+                           font=("Segoe UI", 9, "bold"), anchor="w")
+
+            # Bộ Mixer trực tiếp (Mute + Thanh âm lượng + %) cho các track âm thanh
+            tid = t["id"]
+            if tid in _AUDIO_TRACKS:
+                m = self._mixer[tid]
+                muted = m["muted"]
+                vol = m["vol"]
+                max_v = m["max_vol"]
+
+                # Nút Mute [82..100]
+                m_bg = "#4a232b" if muted else "#282330"
+                m_fg = "#ff758f" if muted else dot_col
+                lc.create_rectangle(82, my - 9, 100, my + 9, fill=m_bg, outline=_BORDER, width=1)
+                lc.create_text(91, my, text="🔇" if muted else "🔊", fill=m_fg, font=("Segoe UI", 8))
+
+                # Thanh trượt âm lượng [104..142]
+                sx0, sx1 = 104, 142
+                ratio = 0.0 if muted else max(0.0, min(1.0, vol / max_v))
+                kx = sx0 + ratio * (sx1 - sx0)
+                lc.create_rectangle(sx0, my - 2, sx1, my + 2, fill="#352f3d", outline="")
+                if kx > sx0:
+                    lc.create_rectangle(sx0, my - 2, kx, my + 2, fill=dot_col, outline="")
+                lc.create_oval(kx - 4, my - 4, kx + 4, my + 4,
+                               fill="#ffffff" if not muted else "#7a7082", outline=dot_col, width=1)
+
+                # Giá trị % [145..174]
+                pct_txt = "MUTE" if muted else f"{int(round(vol * 100))}%"
+                pct_col = "#ff758f" if muted else _RULER_TXT
+                lc.create_text(172, my, text=pct_txt, fill=pct_col,
+                               font=("Consolas", 8, "bold"), anchor="e")
+
+    def _draw_waveform_bars(self, clip: Clip, w_key: str, x1: float, x2: float,
+                            x1r: float, x2r: float, y1: int, y2: int,
+                            mixer: dict | None):
+        peaks, src_dur = self._track_waveforms[w_key]
+        if not peaks or src_dur <= 0:
+            return
+        bx1 = max(x1 + 2, x1 + (HANDLE_W if x1r >= x1 - 1 and (x2r - x1r) > HANDLE_W * 3 else 0))
+        bx2 = min(x2 - 2, x2 - (HANDLE_W if x2r <= x2 + 1 and (x2r - x1r) > HANDLE_W * 3 else 0))
+        if bx2 - bx1 < 4:
+            return
+        muted = bool(mixer and mixer["muted"])
+        vol = 0.0 if muted else float(mixer["vol"]) if mixer else 1.0
+        amp_scale = 0.2 if muted else min(1.35, max(0.08, vol))
+        col = _WAVE_MUTED_COL if muted else _WAVE_COL.get(clip.track, "#ffffff")
+        my = (y1 + y2) / 2.0
+        max_hh = max(2.0, (y2 - y1) * 0.42)
+        n_peaks = len(peaks)
+        clip_span = max(x2r - x1r, 1.0)
+        cv = self._cv
+        x = bx1
+        while x < bx2 - 1:
+            t_frac = (x - x1r) / clip_span
+            t_sec = clip.src_start + t_frac * clip.duration
+            p_idx = int((t_sec / src_dur) * n_peaks)
+            if 0 <= p_idx < n_peaks:
+                p = min(1.0, peaks[p_idx] * amp_scale)
+                hh = max(1.5, p * max_hh)
+                cv.create_line(x, my - hh, x, my + hh, fill=col, width=2)
+            x += 3
+
+    def _lbl_track_at_y(self, y: int) -> str | None:
+        if y < RULER_H:
+            return None
+        idx = (y - RULER_H) // TRACK_H
+        if 0 <= idx < len(_TRACKS):
+            tid = _TRACKS[idx]["id"]
+            if tid in _AUDIO_TRACKS:
+                return tid
+        return None
+
+    def _set_mixer_from_x(self, tid: str, x: int):
+        m = self._mixer[tid]
+        sx0, sx1 = 104, 142
+        ratio = max(0.0, min(1.0, (x - sx0) / float(sx1 - sx0)))
+        vol = round(ratio * m["max_vol"], 2)
+        m["vol"] = vol
+        if vol > 0 and m["muted"]:
+            m["muted"] = False
+        self._redraw()
+        if self._on_mixer_change:
+            self._on_mixer_change(tid, m["vol"], m["muted"])
+
+    def _on_lbl_press(self, e):
+        tid = self._lbl_track_at_y(e.y)
+        if not tid:
+            return
+        if 80 <= e.x <= 102:
+            m = self._mixer[tid]
+            m["muted"] = not m["muted"]
+            self._redraw()
+            if self._on_mixer_change:
+                self._on_mixer_change(tid, m["vol"], m["muted"])
+        elif 103 <= e.x <= 146:
+            self._mixer_drag_track = tid
+            self._set_mixer_from_x(tid, e.x)
+
+    def _on_lbl_drag(self, e):
+        if self._mixer_drag_track:
+            self._set_mixer_from_x(self._mixer_drag_track, e.x)
+
+    def _on_lbl_release(self, e):
+        self._mixer_drag_track = None
+
+
+def _extract_waveform_peaks(ffmpeg: str, path: str, num_bins: int = 600) -> list[float]:
+    """Trích xuất biên độ waveform (0.0..1.0) bằng ffmpeg PCM s16le 8kHz mono."""
+    if not path or not os.path.isfile(path):
+        return []
+    cmd = [
+        ffmpeg or "ffmpeg", "-v", "error", "-i", path,
+        "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1",
+    ]
+    kw: dict = dict(stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if os.name == "nt":
+        kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        proc = subprocess.run(cmd, timeout=25, **kw)
+        raw = proc.stdout
+    except Exception:
+        return []
+    if not raw or len(raw) < 4:
+        return []
+    raw = raw[:len(raw) - (len(raw) % 2)]
+    try:
+        import numpy as np
+        arr = np.frombuffer(raw, dtype=np.int16)
+        n = len(arr)
+        if n == 0:
+            return []
+        bins = min(num_bins, n)
+        step = max(1, n // bins)
+        usable = arr[:bins * step].reshape(bins, step)
+        peaks = np.abs(usable).max(axis=1).astype(np.float32) / 32768.0
+        mx = float(peaks.max()) if len(peaks) else 1.0
+        if mx > 0.05:
+            peaks = peaks / mx
+        return [round(float(v), 3) for v in peaks]
+    except Exception:
+        samples = array.array("h")
+        samples.frombytes(raw)
+        n = len(samples)
+        if n == 0:
+            return []
+        bins = min(num_bins, n)
+        step = max(1, n // bins)
+        peaks: list[float] = []
+        mx = 0.0
+        for i in range(bins):
+            s0 = i * step
+            s1 = min(n, s0 + step)
+            pk = max((abs(samples[j]) for j in range(s0, s1)), default=0) / 32768.0
+            peaks.append(pk)
+            if pk > mx:
+                mx = pk
+        if mx > 0.05:
+            peaks = [round(p / mx, 3) for p in peaks]
+        return peaks
 
 
 # ── SRT helpers (module-level, dùng chung với engine) ────────────────────────

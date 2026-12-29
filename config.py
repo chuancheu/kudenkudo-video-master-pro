@@ -11,6 +11,13 @@ DEFAULT_CFG: dict = {
     # STT
     "source_lang":    "zh-CN",
     "whisper_model":  "base",
+    "stt_preprocess": True,
+    "stt_smart_split": True,
+    "stt_max_words":  12,
+    "stt_ai_correct": False,
+    "stt_min_silence_ms": 500,
+    "stt_speech_pad_ms":  200,
+    "stt_condition_prev": False,
     # Gemini translate
     "gemini_key":     "",
     "gemini_model":   "gemini-2.0-flash",
@@ -75,6 +82,8 @@ DEFAULT_CFG: dict = {
     "logo_margin_y":  "40",
     # Export
     "mix_ratio":      "0.4",
+    "orig_volume":    0.4,
+    "voice_volume":   1.0,
     "keep_orig_audio": True,
     "crf":            "22",
     "video_preset":   "fast",
@@ -130,8 +139,44 @@ TRANSLATE_ENGINES = {
     "zipu":      "Zipu AI",
     "google":    "Google Translate (miễn phí)",
 }
-FONTS          = ["Cordelia", "Arial", "Times New Roman", "Tahoma",
-                  "Verdana", "Courier New", "Impact", "Georgia", "Calibri"]
+def get_installed_fonts() -> list[str]:
+    """Lấy danh sách font đã cài trên hệ thống (ưu tiên các font phổ biến lên đầu)."""
+    base = [
+        "Arial", "Tahoma", "Times New Roman", "Verdana", "Impact",
+        "Georgia", "Calibri", "Segoe UI", "Trebuchet MS", "Courier New",
+    ]
+    found: set[str] = set()
+    if os.name == "nt":
+        try:
+            import winreg
+            for hive, sub in [
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"),
+                (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts"),
+            ]:
+                try:
+                    with winreg.OpenKey(hive, sub) as k:
+                        i = 0
+                        while True:
+                            try:
+                                name, _, _ = winreg.EnumValue(k, i)
+                                i += 1
+                                clean = name.split("(")[0].strip()
+                                if clean and not clean.startswith("@"):
+                                    found.add(clean)
+                            except OSError:
+                                break
+                except OSError:
+                    pass
+        except Exception:
+            pass
+    ordered = [f for f in base if not found or f in found or f in ("Arial", "Tahoma", "Impact", "Times New Roman")]
+    for f in sorted(found):
+        if f not in ordered:
+            ordered.append(f)
+    return ordered or base
+
+
+FONTS = get_installed_fonts()
 
 # TTS engines
 TTS_ENGINE_LIST = ["edge", "azure", "cosyvoice", "elevenlabs", "vits", "piper"]

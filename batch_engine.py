@@ -102,6 +102,7 @@ class BatchRunner:
         bgm_opts: Optional[BgmOptions] = None,
         ffmpeg_path: str = "ffmpeg",
         ffprobe_path: str = "ffprobe",
+        channel_preset: str = "",
     ):
         self.mode = mode
         self.items = items
@@ -119,6 +120,9 @@ class BatchRunner:
         self.mix_ratio = mix_ratio
         self.ffmpeg = ffmpeg_path
         self.ffprobe = ffprobe_path
+        self.channel_preset = channel_preset.strip()
+        if self.channel_preset:
+            self._apply_channel_preset(self.channel_preset)
 
         self._cancel_flag = False
         self._is_running = False
@@ -130,6 +134,62 @@ class BatchRunner:
         self.on_item_update:   Callable[[BatchItem], None]        = lambda item: None
         self.on_overall_progress: Callable[[float, str], None]    = lambda pct, eta: None
         self.on_complete:      Callable[[BatchSummary], None]     = lambda summary: None
+
+    def _apply_channel_preset(self, preset_name: str):
+        """Áp dụng 1-click Profile Kênh từ channel_presets.json vào BatchRunner."""
+        try:
+            import channel_presets
+            p = channel_presets.get_preset(preset_name)
+            if not p:
+                return
+            self.subtitle_style = SubtitleStyle(
+                font_name=p.get("font_name", self.subtitle_style.font_name),
+                font_size=int(p.get("font_size", self.subtitle_style.font_size)),
+                bold=bool(p.get("bold", self.subtitle_style.bold)),
+                primary_color=p.get("primary_color", self.subtitle_style.primary_color),
+                outline_color=p.get("outline_color", self.subtitle_style.outline_color),
+                shadow=int(p.get("shadow", self.subtitle_style.shadow)),
+                outline=int(p.get("outline_w", self.subtitle_style.outline)),
+                alignment=int(p.get("alignment", self.subtitle_style.alignment)),
+                margin_v=int(p.get("margin_v", self.subtitle_style.margin_v)),
+            )
+            self.logo_opts = LogoOptions(
+                path=p.get("logo_path", self.logo_opts.path),
+                scale=float(p.get("logo_scale", self.logo_opts.scale)),
+                position=p.get("logo_position", self.logo_opts.position),
+                margin_y=int(p.get("logo_margin_y", self.logo_opts.margin_y)),
+            )
+            self.watermark_opts = TextWatermarkOptions(
+                text=p.get("watermark_text", self.watermark_opts.text),
+                font_path=p.get("watermark_font", self.watermark_opts.font_path),
+                font_size=int(p.get("watermark_size", self.watermark_opts.font_size)),
+                color=str(p.get("watermark_color", self.watermark_opts.color)).lstrip("#"),
+                opacity=float(p.get("watermark_opacity", self.watermark_opts.opacity)),
+                position=p.get("watermark_position", self.watermark_opts.position),
+                box=bool(p.get("watermark_box", self.watermark_opts.box)),
+            )
+            self.anti_cp_opts = AntiCopyrightOptions(
+                enabled=bool(p.get("anti_cp_enabled", False)),
+                hflip=bool(p.get("anti_cp_hflip", False)),
+                zoom=float(p.get("anti_cp_zoom", 0.0)),
+                speed=float(p.get("anti_cp_speed", 1.0)),
+                color_shift=bool(p.get("anti_cp_color", False)),
+                noise=bool(p.get("anti_cp_noise", False)),
+                pitch_shift=float(p.get("anti_cp_pitch", 0.0)),
+            )
+            self.bg_color = str(p.get("bg_color", self.bg_color)).lstrip("#") or "3a3a3a"
+            if "keep_orig_audio" in p:
+                self.keep_orig_audio = bool(p["keep_orig_audio"])
+            if "mix_ratio" in p:
+                self.mix_ratio = float(p["mix_ratio"])
+            if self.pipeline_cfg_base is not None:
+                if "tts_engine" in p: self.pipeline_cfg_base.tts_engine = p["tts_engine"]
+                if "voice_id" in p: self.pipeline_cfg_base.voice_id = p["voice_id"]
+                if "voice_speed" in p: self.pipeline_cfg_base.voice_speed = p["voice_speed"]
+                if "separate_vocals" in p: self.pipeline_cfg_base.separate_vocals = bool(p["separate_vocals"])
+                if "demucs_model" in p: self.pipeline_cfg_base.demucs_model = p["demucs_model"]
+        except Exception:
+            pass
 
     def cancel(self):
         """Yêu cầu huỷ toàn bộ hàng đợi batch."""
@@ -283,6 +343,8 @@ class BatchRunner:
             anti_copyright=self.anti_cp_opts,
             bgm=self.bgm_opts,
             keep_orig=self.keep_orig_audio,
+            separate_vocals=getattr(self.pipeline_cfg_base, "separate_vocals", False) if self.pipeline_cfg_base else False,
+            demucs_model=getattr(self.pipeline_cfg_base, "demucs_model", "htdemucs") if self.pipeline_cfg_base else "htdemucs",
             mix_ratio=self.mix_ratio,
             crf=self.crf,
             preset=self.preset,
@@ -376,6 +438,8 @@ class BatchRunner:
             anti_copyright=self.anti_cp_opts,
             bgm=self.bgm_opts,
             keep_orig=self.keep_orig_audio,
+            separate_vocals=getattr(self.pipeline_cfg_base, "separate_vocals", False) if self.pipeline_cfg_base else False,
+            demucs_model=getattr(self.pipeline_cfg_base, "demucs_model", "htdemucs") if self.pipeline_cfg_base else "htdemucs",
             mix_ratio=self.mix_ratio,
             crf=self.crf,
             preset=self.preset,
