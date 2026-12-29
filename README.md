@@ -75,7 +75,7 @@ cd kudenkudo-video-master-pro
 
 ---
 
-## 📁 Cấu trúc Upload GitHub
+## 📁 Cấu trúc 
 
 Các file mã nguồn và tài liệu được theo dõi trên Git (`.gitignore` tự động loại trừ `kuden_env/`, `models/`, `outputs/`, `*.exe`, `*.rar`, `vmp_config.json`, `channel_presets.json`... để repo nhẹ và không lộ API key):
 
