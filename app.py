@@ -6,7 +6,7 @@ Phiên bản: v0.0.1
 Tác giả: Phan Huỳnh Long - Kudenkudo
 """
 from __future__ import annotations
-import os, sys, shutil, asyncio, threading, time, subprocess, tempfile, multiprocessing
+import os, sys, glob, shutil, asyncio, threading, time, subprocess, tempfile, multiprocessing
 import customtkinter as ctk
 import tkinter as tk
 from tkinter import filedialog, messagebox, colorchooser
@@ -14,11 +14,19 @@ from PIL import Image, ImageTk
 import yt_dlp
 
 sys.path.insert(0, os.path.dirname(__file__))
+import i18n
+i18n.install(ctk, messagebox)   # phải chạy trước khi tạo widget
 from config import (load_config, save_config, LANG_MAP, LANG_LABELS,
                     label_from_google_code, hex_to_ass, ass_to_hex,
                     LOGO_POSITIONS, GEMINI_MODELS, FONTS)
 from pipeline import Pipeline, PipelineConfig, PipelineResult
 from step1_stt import run_stt, _MODELS_DIR, _MODEL_REPO, _is_model_cached, _get_model_size_mb, delete_model_cache, load_whisper_model
+
+# STT tiếng Việt tuỳ chọn (QUAN-Transcribe)
+try:
+    import step1_quan
+except ImportError:
+    step1_quan = None
 
 # Import an toàn từ step2_translate
 try:
@@ -675,6 +683,11 @@ class App(ctk.CTk):
                       command=lambda: ctk.set_appearance_mode(self._tv.get()),
                       width=44, font=("Arial", 10)).pack(side="right", padx=(10, 0))
 
+        lang_menu = ctk.CTkOptionMenu(right_bar, values=list(i18n.LANGS.values()), width=108, height=28,
+                                      font=("Arial", 11), command=self._change_ui_lang)
+        lang_menu.set(i18n.LANGS[i18n.LANG])
+        lang_menu.pack(side="right", padx=(8, 0))
+
         self.sb_lbl = _pill(right_bar, "● Sẵn sàng", C["green"])
         self.sb_lbl.pack(side="right", padx=(0, 10))
 
@@ -794,6 +807,19 @@ class App(ctk.CTk):
     _RAIL_GROUP_BREAK = {"🎬 Bước 4 · Render & Timeline", "✂️ Cắt Short"}
     _EDITOR_PAGE = "🎬 Bước 4 · Render & Timeline"
     _MEDIA_PAGE = "🖼️ Ảnh & Story"
+
+    def _change_ui_lang(self, label):
+        code = next(c for c, n in i18n.LANGS.items() if n == label)
+        try:
+            i18n.save_lang(code)
+        except OSError as e:
+            messagebox.showerror("Lỗi", str(e)); return
+        msg = {"vi": "Đóng và mở lại app để áp dụng ngôn ngữ.",
+               "en": "Close and reopen the app to apply the language.",
+               "zh": "请关闭并重新打开应用以应用语言。",
+               "th": "ปิดแล้วเปิดแอปใหม่เพื่อใช้ภาษา",
+               "ru": "Перезапустите приложение, чтобы применить язык."}[code]
+        messagebox.showinfo(label, msg)
 
     def _topbar_export(self):
         cur = getattr(self, "_current_page", "")
@@ -1073,18 +1099,45 @@ class App(ctk.CTk):
                     "quiet": True,
                     "merge_output_format": "mp4",
                 }
-                # Auto-inject cookies cho Douyin/TikTok
-                douyin_domains = ("douyin.com", "tiktok.com", "iesdouyin.com")
-                if any(d in url for d in douyin_domains):
-                    for browser in ("chrome", "edge", "firefox"):
-                        try:
-                            ydl_opts["cookiesfrombrowser"] = (browser,)
-                            self.after(0, lambda b=browser: self._dl_log(f"🍪 Dùng cookies từ {b}..."))
-                            break
-                        except Exception:
-                            continue
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    ydl.download([url])
+                # Douyin/TikTok: lỗi đọc cookies chỉ xảy ra khi yt-dlp chạy thật,
+                # nên phải thử tải lần lượt từng nguồn cookies cho tới khi được.
+                attempts = [("không cookies", {})]
+                if any(d in url for d in ("douyin.com", "tiktok.com", "iesdouyin.com")):
+                    app_dir = os.path.dirname(sys.executable if getattr(sys, "frozen", False)
+                                              else os.path.abspath(__file__))
+                    cookie_file = os.path.join(app_dir, "cookies.txt")
+                    if os.path.isfile(cookie_file):
+                        attempts.insert(0, ("cookies.txt", {"cookiefile": cookie_file}))
+                    # Herond (nhân Chromium): yt-dlp chưa có sẵn tên này, nên mượn
+                    # "chrome" và trỏ thẳng vào thư mục profile của Herond.
+                    local = os.environ.get("LOCALAPPDATA", "")
+                    if local:
+                        base = glob.escape(local)
+                        for pattern in (("*erond*", "User Data"), ("*erond*", "*", "User Data")):
+                            for user_data in glob.glob(os.path.join(base, *pattern)):
+                                for profile in ["Default"] + sorted(
+                                        p for p in os.listdir(user_data) if p.startswith("Profile ")):
+                                    path = os.path.join(user_data, profile)
+                                    if os.path.isdir(path):
+                                        attempts.append((f"cookies Herond ({profile})",
+                                                         {"cookiesfrombrowser": ("chrome", path)}))
+                    for browser in ("firefox", "edge", "chrome"):
+                        attempts.append((f"cookies {browser}", {"cookiesfrombrowser": (browser,)}))
+
+                errors = []
+                for name, extra in attempts:
+                    self.after(0, lambda n=name: self._dl_log(f"🍪 Thử tải với {n}..."))
+                    try:
+                        with yt_dlp.YoutubeDL({**ydl_opts, **extra}) as ydl:
+                            ydl.download([url])
+                        break
+                    except Exception as e:
+                        errors.append(f"{name}: {e}")
+                        self.after(0, lambda n=name, e=e: self._dl_log(f"⚠ {n}: {e}"))
+                else:
+                    raise RuntimeError(
+                        "Không tải được bằng cách nào. Hãy xuất cookies.txt (định dạng Netscape) "
+                        f"từ trang video rồi đặt cạnh app. Lỗi đầu tiên: {errors[0]}")
                 self.after(0, lambda: self._dl_log("🎉 Hoàn tất"))
             except Exception as e:
                 self.after(0, lambda e=e: self._dl_log(f"❌ {e}"))
@@ -1142,6 +1195,9 @@ class App(ctk.CTk):
         self._pl_model = ctk.CTkComboBox(c1,values=["tiny","base","small","medium","large"], width=120, fg_color=C["bg"], border_color=C["border"])
         self._pl_model.set(self.cfg.get("whisper_model","base"))
         self._pl_model.pack(pady=3,padx=12)
+        _lbl(c1,"Engine STT:")
+        self._pl_stt_engine = self._make_stt_engine_box(c1, 230)
+        self._pl_stt_engine.pack(pady=3,padx=12)
         _lbl(c1,"Gợi ý ngữ cảnh (tên riêng, thuật ngữ — tuỳ chọn):")
         self._pl_prompt = ctk.CTkTextbox(c1, height=48, fg_color=C["bg"], border_color=C["border"], border_width=1, font=("Consolas",11))
         self._pl_prompt.insert("1.0", self.cfg.get("whisper_prompt",""))
@@ -1348,6 +1404,19 @@ class App(ctk.CTk):
         self._wire_log_box("pl", self._pl_log_box)
         self._pl_log(">>> Pipeline sẵn sàng.")
 
+    def _make_stt_engine_box(self, parent, width):
+        values = ["Whisper"] + (["QUAN-Transcribe (chỉ tiếng Việt)"] if step1_quan else [])
+        box = ctk.CTkComboBox(parent, values=values, width=width, state="readonly", fg_color=C["bg"], border_color=C["border"])
+        box.set(values[-1] if self.cfg.get("stt_engine") == "quan" else values[0])
+        return box
+
+    def _lock_whisper_model(self, engine_box, model_box):
+        """QUAN chỉ có 1 model: khoá ô chọn model Whisper khi đang chọn QUAN."""
+        def _sync(value=None):
+            model_box.configure(state="disabled" if engine_box.get().startswith("QUAN") else "normal")
+        engine_box.configure(command=_sync)
+        _sync()
+
     def _build_step1_tab(self):
         tab = self._page("🎤 Bước 1 · STT")
         self._s1_video  = ctk.StringVar()
@@ -1365,11 +1434,25 @@ class App(ctk.CTk):
 
         sf = _card(tab); sf.pack(fill="x",padx=8,pady=6)
         _sec(sf,"Cài đặt Whisper")
+        erow = ctk.CTkFrame(sf, fg_color="transparent"); erow.pack(fill="x",padx=12,pady=(6,0))
+        ctk.CTkLabel(erow,text="Engine:",font=("Arial",11),text_color=C["muted"]).pack(side="left",padx=(0,4))
+        engines = ["Whisper"] + (["QUAN-Transcribe (chỉ tiếng Việt)"] if step1_quan else [])
+        self._s1_engine = ctk.CTkComboBox(erow, values=engines, width=260, state="readonly", fg_color=C["bg"], border_color=C["border"])
+        saved = self.cfg.get("stt_engine", "whisper")
+        self._s1_engine.set(engines[1] if saved == "quan" and step1_quan else engines[0])
+        self._s1_engine.pack(side="left",padx=(0,20))
+        ctk.CTkLabel(erow,text="HF token (QUAN, lần đầu):",font=("Arial",11),text_color=C["muted"]).pack(side="left",padx=(0,4))
+        self._s1_hf = ctk.CTkEntry(erow, show="*", width=220, fg_color=C["bg"], border_color=C["border"])
+        self._s1_hf.insert(0, self.cfg.get("hf_token", ""))
+        self._s1_hf.pack(side="left")
+        for ev in ("<KeyRelease>", "<<Paste>>", "<FocusOut>"):
+            self._s1_hf.bind(ev, lambda _e: self.after(10, lambda: self.cfg.__setitem__("hf_token", self._s1_hf.get().strip())), add="+")
         row = ctk.CTkFrame(sf, fg_color="transparent"); row.pack(fill="x",padx=12,pady=8)
         ctk.CTkLabel(row,text="Model:",font=("Arial",11),text_color=C["muted"]).pack(side="left",padx=(0,4))
         self._s1_model = ctk.CTkComboBox(row,values=["tiny","base","small","medium","large"], width=120, fg_color=C["bg"], border_color=C["border"])
         self._s1_model.set(self.cfg.get("whisper_model","base"))
         self._s1_model.pack(side="left",padx=(0,20))
+        self._lock_whisper_model(self._s1_engine, self._s1_model)
         ctk.CTkLabel(row,text="Ngôn ngữ:",font=("Arial",11),text_color=C["muted"]).pack(side="left",padx=(0,4))
         self._s1_lang = ctk.CTkComboBox(row, values=LANG_LABELS, width=200, fg_color=C["bg"], border_color=C["border"])
         self._s1_lang.set(label_from_google_code(self.cfg.get("source_lang","zh-CN")))
@@ -4551,6 +4634,9 @@ class App(ctk.CTk):
         ctk.CTkLabel(or1, text="Whisper:", font=("Arial", 11), text_color=C["muted"]).pack(side="left")
         self._l2s_whisper = ctk.CTkComboBox(or1, values=["tiny", "base", "small", "medium", "large"], width=95, fg_color=C["bg"], border_color=C["border"])
         self._l2s_whisper.set(self.cfg.get("whisper_model", "base")); self._l2s_whisper.pack(side="left", padx=(4, 12))
+        self._l2s_stt_engine = self._make_stt_engine_box(or1, 230)
+        self._l2s_stt_engine.pack(side="left", padx=(0, 12))
+        self._lock_whisper_model(self._l2s_stt_engine, self._l2s_whisper)
 
         ctk.CTkLabel(or1, text="AI chọn cao trào:", font=("Arial", 11), text_color=C["muted"]).pack(side="left")
         self._l2s_ai = ctk.CTkComboBox(or1, values=["gemini", "deepseek", "heuristic"], width=105, fg_color=C["bg"], border_color=C["border"])
@@ -4669,12 +4755,18 @@ class App(ctk.CTk):
         try: max_s = int(self._l2s_max.get())
         except Exception: max_s = 60
 
+        stt_engine = "quan" if self._l2s_stt_engine.get().startswith("QUAN") else "whisper"
+        hf_token = self.cfg.get("hf_token", "")
+
         def _worker():
             try:
                 hl, full_srt = long_to_short.analyze_highlights(
                     video_path=vp,
                     srt_path=self._l2s_srt.get().strip(),
                     whisper_model=self._l2s_whisper.get(),
+                    stt_engine=stt_engine,
+                    hf_token=hf_token,
+                    ffmpeg=self.cfg.get("ffmpeg_path", "ffmpeg"),
                     num_clips=num_clips,
                     min_sec=min_s,
                     max_sec=max_s,
@@ -5066,6 +5158,10 @@ class App(ctk.CTk):
         try: pad_ms = int(self._s1_pad_ms.get() or 200)
         except ValueError: pad_ms = 200
 
+        use_quan = bool(step1_quan) and self._s1_engine.get().startswith("QUAN")
+        hf_token = self._s1_hf.get().strip()
+        self.cfg["stt_engine"] = "quan" if use_quan else "whisper"
+        self.cfg["hf_token"] = hf_token
         self.cfg["whisper_prompt"] = prompt or ""
         self.cfg["stt_preprocess"] = prep_audio
         self.cfg["stt_smart_split"] = smart_sp
@@ -5088,27 +5184,42 @@ class App(ctk.CTk):
         self._s1_btn.configure(state="disabled")
         self._s1_stop.configure(state="normal")
         self._s1_bar.set(0); self._s1_pct.configure(text="0%")
+        video = self._s1_video.get()
         def _run():
             try:
-                run_stt(
-                    self._s1_video.get(), out,
-                    whisper_model=self._s1_model.get(),
-                    language=None if wc=="auto" else wc,
-                    initial_prompt=prompt,
-                    preprocess_audio=prep_audio,
-                    ffmpeg=self.cfg.get("ffmpeg_path", "ffmpeg"),
-                    smart_split=smart_sp,
-                    max_words_per_line=max_w,
-                    condition_on_previous_text=cond_prev,
-                    min_silence_duration_ms=min_sil,
-                    speech_pad_ms=pad_ms,
-                    ai_correct=ai_corr,
-                    ai_engine=ai_eng,
-                    ai_key=ai_key,
-                    ai_model=ai_model,
-                    log_fn=self._s1_log,
-                    cancel_fn=lambda: self._s1_cancel,
-                )
+                if use_quan:
+                    self._s1_log("ℹ QUAN chỉ nhận tiếng Việt: bỏ qua Model, Ngôn ngữ, Gợi ý ngữ cảnh và AI hậu kiểm.")
+                    step1_quan.run_quan_stt(
+                        video, out,
+                        ffmpeg=self.cfg.get("ffmpeg_path", "ffmpeg"),
+                        preprocess_audio=prep_audio,
+                        max_words_per_line=max_w,
+                        min_silence_ms=min_sil,
+                        speech_pad_ms=pad_ms,
+                        hf_token=hf_token,
+                        log_fn=self._s1_log,
+                        cancel_fn=lambda: self._s1_cancel,
+                    )
+                else:
+                    run_stt(
+                        self._s1_video.get(), out,
+                        whisper_model=self._s1_model.get(),
+                        language=None if wc=="auto" else wc,
+                        initial_prompt=prompt,
+                        preprocess_audio=prep_audio,
+                        ffmpeg=self.cfg.get("ffmpeg_path", "ffmpeg"),
+                        smart_split=smart_sp,
+                        max_words_per_line=max_w,
+                        condition_on_previous_text=cond_prev,
+                        min_silence_duration_ms=min_sil,
+                        speech_pad_ms=pad_ms,
+                        ai_correct=ai_corr,
+                        ai_engine=ai_eng,
+                        ai_key=ai_key,
+                        ai_model=ai_model,
+                        log_fn=self._s1_log,
+                        cancel_fn=lambda: self._s1_cancel,
+                    )
                 self.after(0, lambda: self._s1_bar.set(1.0))
                 self.after(0, lambda: self._s1_pct.configure(text="100%"))
                 self._s1_log(f"✅ Xong → {out}")
@@ -6338,6 +6449,8 @@ class App(ctk.CTk):
             stt_min_silence_ms=int(self.cfg.get("stt_min_silence_ms", 500)),
             stt_speech_pad_ms=int(self.cfg.get("stt_speech_pad_ms", 200)),
             stt_condition_prev=bool(self.cfg.get("stt_condition_prev", False)),
+            stt_engine="quan" if self._pl_stt_engine.get().startswith("QUAN") else "whisper",
+            hf_token=self.cfg.get("hf_token", ""),
         )
         p = Pipeline(cfg)
         p.on_log      = self._pl_log
@@ -6999,6 +7112,17 @@ class App(ctk.CTk):
                     "del_fn":    lambda n=n: delete_model_cache(n),
                 })
             next_r = _build_section(scroll, "WHISPER STT", whisper_items, 1)
+
+            # ── QUAN-Transcribe (STT tiếng Việt, môi trường riêng) ──────────
+            if step1_quan:
+                quan_items = [{
+                    "name":      "QUAN-Transcribe (vi)",
+                    "size":      "vài GB",
+                    "cached_fn": step1_quan.is_installed,
+                    "dl_fn":     lambda log: step1_quan.install(_get_real_python_exe(), log_fn=log, hf_token=self.cfg.get("hf_token", "")),
+                    "del_fn":    step1_quan.uninstall,
+                }]
+                next_r = _build_section(scroll, "QUAN-TRANSCRIBE STT", quan_items, next_r)
 
             # ── Demucs tách vocal ───────────────────────────────────────────
             demucs_items = []

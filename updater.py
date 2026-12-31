@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-CURRENT_VERSION = "0.0.1"
+CURRENT_VERSION = "0.0.1.1"
 
 @dataclass
 class UpdateInfo:

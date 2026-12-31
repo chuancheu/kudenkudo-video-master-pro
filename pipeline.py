@@ -35,6 +35,8 @@ class PipelineConfig:
     stt_min_silence_ms: int = 500
     stt_speech_pad_ms: int = 200
     stt_condition_prev: bool = False
+    stt_engine: str = "whisper"   # "whisper" | "quan" (QUAN-Transcribe, chỉ tiếng Việt)
+    hf_token:   str = ""
     # Translate
     engine:         str  = "gemini"
     gemini_key:     str  = ""
@@ -150,7 +152,22 @@ class Pipeline:
 
         # Step 1: STT
         self.on_step(0, self.STEPS[0])
+        use_quan = self.cfg.stt_engine == "quan"
         try:
+          if use_quan:
+            import step1_quan
+            step1_quan.run_quan_stt(
+                stt_source, srt_raw,
+                ffmpeg=self.cfg.ffmpeg,
+                preprocess_audio=self.cfg.stt_preprocess,
+                max_words_per_line=self.cfg.stt_max_words,
+                min_silence_ms=self.cfg.stt_min_silence_ms,
+                speech_pad_ms=self.cfg.stt_speech_pad_ms,
+                hf_token=self.cfg.hf_token,
+                log_fn=self.on_log, cancel_fn=self._cancelled,
+            )
+            detected = "vi"
+          else:
             _, detected = run_stt(
                 video_path    = stt_source,
                 output_srt    = srt_raw,
@@ -179,6 +196,15 @@ class Pipeline:
         self.on_step(1, self.STEPS[1])
         src = google_code if google_code != "auto" else detected
         try:
+          if use_quan:
+            self.on_log("[Dịch] Nguồn đã là tiếng Việt (QUAN) — bỏ qua bước dịch.")
+            with open(srt_raw, encoding="utf-8") as f:
+                lines = f.read().split("\n")
+            if self.cfg.capitalize:   # khối SRT: số thứ tự, thời gian, chữ, dòng trống
+                lines[2::4] = [t[:1].upper() + t[1:] for t in lines[2::4]]
+            with open(srt_vi, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines))
+          else:
             run_translate(
                 input_srt      = srt_raw,
                 output_srt     = srt_vi,

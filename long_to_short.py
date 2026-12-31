@@ -238,6 +238,9 @@ def analyze_highlights(
     ffprobe: str = "ffprobe",
     log_fn: Callable[[str], None] = print,
     cancel_fn: Callable[[], bool] = lambda: False,
+    stt_engine: str = "whisper",
+    hf_token: str = "",
+    ffmpeg: str = "ffmpeg",
 ) -> tuple[list[HighlightSegment], str]:
     """
     Phân tích video dài -> trả về (danh sách HighlightSegment, đường dẫn file SRT đầy đủ).
@@ -253,6 +256,12 @@ def analyze_highlights(
     if srt_path and os.path.isfile(srt_path):
         log_fn(f"[AutoClip] 📄 Dùng SRT có sẵn: {os.path.basename(srt_path)}")
         full_srt = srt_path
+    elif stt_engine == "quan":
+        import step1_quan
+        full_srt = f"{os.path.splitext(video_path)[0]}_full_stt.srt"
+        log_fn("[AutoClip] 🎤 Đang chạy QUAN-Transcribe (tiếng Việt) cho video dài...")
+        step1_quan.run_quan_stt(video_path, full_srt, ffmpeg=ffmpeg, hf_token=hf_token,
+                                log_fn=log_fn, cancel_fn=cancel_fn)
     else:
         base = os.path.splitext(video_path)[0]
         full_srt = f"{base}_full_stt.srt"
